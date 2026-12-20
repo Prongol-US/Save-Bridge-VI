@@ -1,11 +1,36 @@
-<div align="center">
+# SaveBridge
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Two-way Xbox cloud / Save Garage save converter (`Save Garage -> Port` and `Port -> Save Garage`). All file conversion runs locally inside the app with no server uploads.
 
-  <h1>Built with AI Studio</h2>
+## Download a Windows `.exe` via GitHub Actions (No Local Tools Needed)
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+1. **Create a GitHub repository** on [github.com](https://github.com/new) (empty repository — no README or `.gitignore` needed).
+2. **Push this project to the `main` branch** (either by uploading the project files via GitHub, using GitHub Desktop, or running):
+   ```bash
+   git init
+   git add .
+   git commit -m "Initial SaveBridge commit"
+   git branch -M main
+   git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO.git
+   git push -u origin main
+   ```
+3. **Wait for the build to finish:**
+   - Open your repository on GitHub and click the **Actions** tab.
+   - Click the **Build Windows EXE** workflow run (it starts automatically on every push to `main`, or click **Run workflow** to trigger it manually).
+4. **Download the `.exe`:**
+   - Once the workflow shows a green checkmark, open the completed run.
+   - Scroll to the **Artifacts** section at the bottom and download **SaveBridge-Windows-x64**.
+   - Extract the downloaded zip to get the standalone portable `SaveBridge-1.0.0-portable.exe`.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+> **Note:** The executable is unsigned, so Windows SmartScreen may show an "Unknown publisher" notice on first launch. Click **More info → Run anyway** if you built it from your own repository.
 
-</div>
+## Local Desktop Build (Optional)
+
+If you have Node.js 22+ installed locally:
+
+```bash
+npm install
+npm run dist:win
+```
+
+The portable Windows executable will be written to the `release/` folder.

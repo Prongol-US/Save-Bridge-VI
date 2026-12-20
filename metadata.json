@@ -1,0 +1,6 @@
+{
+  "name": "SaveBridge",
+  "description": "Convert unpacked Xbox cloud / Save Garage slot files into a compatible Name~hash/v# game port save folder structure with manifest and blob preservation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

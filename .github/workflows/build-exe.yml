@@ -17,32 +17,26 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
       - name: Install dependencies
-        shell: bash
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci || npm install
-          else
-            npm install
-          fi
+        run: npm install --no-audit --no-fund
 
       - name: Build frontend bundle
         run: npm run build
 
       - name: Build Windows portable executable
-        run: npx electron-builder --win --x64 --publish never
+        run: npx electron-builder --win portable --x64 --publish never
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
           name: SaveBridge-Windows-x64
-          path: release/*.exe
+          path: release/**/*.exe
           if-no-files-found: error
           retention-days: 30

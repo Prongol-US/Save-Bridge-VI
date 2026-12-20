@@ -13,11 +13,12 @@
     "preview": "vite preview",
     "clean": "rm -rf dist release server.js",
     "lint": "tsc --noEmit",
-    "dist:win": "npm run build && electron-builder --win --x64 --publish never"
+    "dist:win": "npm run build && electron-builder --win portable --x64 --publish never"
   },
   "build": {
     "appId": "com.savebridge.app",
     "productName": "SaveBridge",
+    "npmRebuild": false,
     "directories": {
       "output": "release"
     },
@@ -62,7 +63,7 @@
     "autoprefixer": "^10.4.21",
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"

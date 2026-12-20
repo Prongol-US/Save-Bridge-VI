@@ -20,7 +20,7 @@ Two-way Xbox cloud / Save Garage save converter (`Save Garage -> Port` and `Port
 4. **Download the `.exe`:**
    - Once the workflow shows a green checkmark, open the completed run.
    - Scroll to the **Artifacts** section at the bottom and download **SaveBridge-Windows-x64**.
-   - Extract the downloaded zip to get the standalone portable `SaveBridge-1.0.0-portable.exe`.
+   - Extract the downloaded zip to get the standalone portable `SaveBridge-v1.0.0-portable.exe`.
 
 > **Note:** The executable is unsigned, so Windows SmartScreen may show an "Unknown publisher" notice on first launch. Click **More info → Run anyway** if you built it from your own repository.
 

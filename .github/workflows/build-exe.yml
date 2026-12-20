@@ -27,6 +27,13 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Ensure Windows app icon exists
+        shell: bash
+        run: |
+          if [ ! -f build/icon.ico ]; then
+            node scripts/generate-icon.mjs
+          fi
+
       - name: Build frontend bundle
         run: npm run build
 

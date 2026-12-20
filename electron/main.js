@@ -1,4 +1,5 @@
 import { app, BrowserWindow, shell } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -6,6 +7,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 function createMainWindow() {
+  const iconPath = path.join(__dirname, '..', 'build', 'icon.ico');
   const mainWindow = new BrowserWindow({
     title: 'SaveBridge',
     width: 1440,
@@ -15,6 +17,7 @@ function createMainWindow() {
     backgroundColor: '#0b0d11',
     autoHideMenuBar: true,
     show: false,
+    ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,

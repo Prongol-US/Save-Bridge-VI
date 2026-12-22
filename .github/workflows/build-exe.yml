@@ -29,20 +29,31 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Resolve single source-of-truth version
+      - name: Resolve single source-of-truth version & generate build-meta.json
         shell: pwsh
         run: |
           $pkg = Get-Content package.json -Raw | ConvertFrom-Json
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v?(\d+\.\d+\.\d+.*)$') {
-            $ver = $Matches[1]
-            if ($pkg.version -ne $ver) {
-              Write-Host "Syncing package.json version $($pkg.version) -> $ver from tag $env:GITHUB_REF_NAME"
-              $pkg.version = $ver
-              $pkg | ConvertTo-Json -Depth 20 | Set-Content package.json -Encoding utf8
-            }
+            $ver = $Matches[1].Trim()
           } else {
-            $ver = $pkg.version
+            $ver = ([string]$pkg.version).TrimStart('v', 'V').Trim()
           }
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            throw "Could not resolve a valid application version."
+          }
+
+          Write-Host "Syncing package.json version -> $ver"
+          npm version $ver --no-git-tag-version --allow-same-version
+
+          $meta = [ordered]@{
+            version = $ver
+            tag     = "v$ver"
+            builtAt = (Get-Date).ToUniversalTime().ToString("o")
+          }
+          $meta | ConvertTo-Json | Set-Content -Path "electron/build-meta.json" -Encoding utf8
+          Write-Host "Wrote electron/build-meta.json:"
+          Get-Content "electron/build-meta.json"
+
           "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Using APP_VERSION=$ver"
 

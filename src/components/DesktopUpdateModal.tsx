@@ -33,7 +33,7 @@ interface DesktopUpdateModalProps {
 }
 
 function parseVersionTuple(tag: string): number[] {
-  const clean = tag.replace(/^[vV]+/, '').split('-')[0];
+  const clean = tag.trim().replace(/^[vV]+/, '').split('-')[0].trim();
   const parts = clean
     .split('.')
     .map((p) => Number.parseInt(p, 10))
@@ -136,7 +136,8 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
         published_at?: string;
         assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
       };
-      const latestTag = String(release.tag_name || '').trim();
+      const latestRaw = String(release.tag_name || '').trim().replace(/^[vV]+/, '').trim();
+      const latestTag = latestRaw ? `v${latestRaw}` : '';
       const assets = Array.isArray(release.assets) ? release.assets : [];
       const best =
         assets.find((a) => {
@@ -158,7 +159,7 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
         ok: true,
         currentVersion: BUILD_VERSION_TAG,
         latestVersion: latestTag || BUILD_VERSION_TAG,
-        hasUpdate: Boolean(latestTag) && isNewer(latestTag, BUILD_VERSION_TAG),
+        hasUpdate: Boolean(latestRaw) && isNewer(latestRaw, BUILD_VERSION_TAG),
         releaseName: String(release.name || latestTag || ''),
         releaseUrl: String(release.html_url || RELEASES_PAGE_URL),
         publishedAt: String(release.published_at || ''),
@@ -193,7 +194,8 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
     try {
       await desktop.downloadAndApplyUpdate(
         updateResult.asset.downloadUrl,
-        updateResult.asset.name
+        updateResult.asset.name,
+        updateResult.latestVersion
       );
     } catch (err) {
       setInstallProgress(null);
@@ -202,10 +204,22 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
   };
 
   const displayVersion = desktop
-    ? appInfo?.version || 'Loading...'
+    ? appInfo?.version || updateResult?.currentVersion || 'Loading...'
     : BUILD_VERSION_TAG;
+  const displayExecPath = desktop
+    ? appInfo?.executablePath || updateResult?.executablePath || 'Unavailable'
+    : 'Browser preview (no local executable)';
+  const displayLatestRelease = updateResult?.latestVersion
+    ? formatVersionTag(updateResult.latestVersion)
+    : checkState === 'checking'
+    ? 'Checking...'
+    : 'Not checked yet';
   const displayDataDir = appInfo?.dataDir ?? '%LOCALAPPDATA%\\SaveBridgeVI';
   const displayBackupsDir = appInfo?.backupsDir ?? '%LOCALAPPDATA%\\SaveBridgeVI\\backups';
+  const lastInstalledMismatch =
+    Boolean(appInfo?.lastInstalledTag) &&
+    Boolean(appInfo?.version) &&
+    isNewer(appInfo!.lastInstalledTag!, appInfo!.version);
 
   return (
     <div
@@ -249,7 +263,7 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
                   GitHub Releases Updater
                 </h3>
                 <p className="mt-0.5 text-xs text-[#8b96a7]">
-                  Updates replace the app in <span className="font-mono text-[#c6d0dd]">%LOCALAPPDATA%\Programs\SaveBridgeVI</span> and keep all backups and config intact.
+                  Updates replace the running executable in place and keep all backups and config inside <span className="font-mono text-[#c6d0dd]">%LOCALAPPDATA%\SaveBridgeVI\</span> intact.
                 </p>
               </div>
               <button
@@ -264,6 +278,33 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
                 />
                 {checkState === 'checking' ? 'Checking...' : 'Check for Updates'}
               </button>
+            </div>
+
+            {/* Build Badge & Diagnostic Readout */}
+            <div className="rounded-md border border-[#232a36] bg-[#0f131a] px-3.5 py-2.5 text-[11px] space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[#8b96a7]">Running version:</span>
+                <span className="font-mono font-semibold text-emerald-300">
+                  {displayVersion}
+                  {appInfo?.isPortable ? ' (portable)' : desktop && appInfo ? ' (installed)' : ''}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[#8b96a7]">Latest GitHub release:</span>
+                <span className="font-mono text-[#e6edf3]">{displayLatestRelease}</span>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <span className="text-[#8b96a7]">Executable path:</span>
+                <span className="font-mono text-[#c6d0dd] break-all">{displayExecPath}</span>
+              </div>
+              {lastInstalledMismatch && (
+                <div className="flex items-start gap-1.5 pt-1.5 border-t border-[#1c232f] text-amber-200">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
+                  <span>
+                    Last update targeted <span className="font-mono">{appInfo?.lastInstalledTag}</span>, but this running executable reports <span className="font-mono">{appInfo?.version}</span>. Check that you launched the updated file path above.
+                  </span>
+                </div>
+              )}
             </div>
 
             {updateResult && !updateResult.ok && (

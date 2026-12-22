@@ -14,14 +14,54 @@ const APP_NAME = 'Save-Bridge-VI';
 const GITHUB_REPO = 'Prongol-US/Save-Bridge-VI';
 const RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 
-// Single source of truth: strictly read the running version from Electron (package.json)
+const BUILD_META_FILE = path.join(__dirname, 'build-meta.json');
+
+function stripVersionPrefix(raw) {
+  return String(raw || '').trim().replace(/^[vV]+/, '').trim();
+}
+
+function readBuildMeta() {
+  try {
+    if (fs.existsSync(BUILD_META_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(BUILD_META_FILE, 'utf-8'));
+      const version = stripVersionPrefix(parsed?.version || parsed?.tag || '');
+      if (version) {
+        return {
+          version,
+          tag: `v${version}`,
+          builtAt: typeof parsed?.builtAt === 'string' ? parsed.builtAt : null,
+          source: 'build-meta.json',
+        };
+      }
+    }
+  } catch {
+    // Fall back to app.getVersion()
+  }
+  return null;
+}
+
+// Single source of truth: read build-meta.json baked at release time, falling back to app.getVersion()
 function getRawAppVersion() {
-  return String(app.getVersion() || '').replace(/^[vV]+/, '').trim();
+  const meta = readBuildMeta();
+  if (meta?.version) return meta.version;
+  return stripVersionPrefix(app.getVersion());
 }
 
 function getAppVersionTag() {
   const raw = getRawAppVersion();
   return raw ? `v${raw}` : '';
+}
+
+function getVersionSource() {
+  return readBuildMeta() ? 'build-meta.json' : 'package.json';
+}
+
+function getRunningExecutablePath() {
+  return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+}
+
+function isPortableExecutable() {
+  return Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
 }
 
 // All user data, backups, config, logs, and tools live in %LOCALAPPDATA%\SaveBridgeVI
@@ -95,6 +135,10 @@ function loadConfig() {
       return {
         last_backup: typeof parsed.last_backup === 'string' ? parsed.last_backup : null,
         auto_backup: typeof parsed.auto_backup === 'boolean' ? parsed.auto_backup : true,
+        lastInstalledTag:
+          typeof parsed.lastInstalledTag === 'string' && parsed.lastInstalledTag.trim()
+            ? parsed.lastInstalledTag.trim()
+            : null,
         portProfiles,
         activePortProfileId,
       };
@@ -105,6 +149,7 @@ function loadConfig() {
   const defaults = {
     last_backup: null,
     auto_backup: true,
+    lastInstalledTag: null,
     portProfiles: [],
     activePortProfileId: null,
   };
@@ -139,6 +184,12 @@ function saveConfig(patch) {
       patch && typeof patch.auto_backup === 'boolean'
         ? patch.auto_backup
         : current.auto_backup,
+    lastInstalledTag:
+      patch && 'lastInstalledTag' in patch
+        ? typeof patch.lastInstalledTag === 'string' && patch.lastInstalledTag.trim()
+          ? patch.lastInstalledTag.trim()
+          : null
+        : current.lastInstalledTag,
     portProfiles: nextProfiles,
     activePortProfileId: nextActive,
   };
@@ -152,7 +203,7 @@ function sanitizeFileName(name, fallback = 'export') {
 }
 
 function parseVersion(tag) {
-  const clean = String(tag || '').replace(/^[vV]+/, '').split('-')[0];
+  const clean = stripVersionPrefix(tag).split('-')[0].trim();
   const parts = clean
     .split('.')
     .map((p) => Number.parseInt(p, 10))
@@ -841,18 +892,28 @@ function registerIpcHandlers(mainWindow) {
     }
   };
 
-  ipcMain.handle('sb:get-app-info', () => ({
-    name: APP_NAME,
-    version: getAppVersionTag(),
-    rawVersion: getRawAppVersion(),
-    dataDir: DATA_DIR,
-    backupsDir: BACKUPS_DIR,
-    configFile: CONFIG_FILE,
-    logFile: LOG_FILE,
-    githubRepo: GITHUB_REPO,
-    releasesUrl: `https://github.com/${GITHUB_REPO}/releases/latest`,
-    isPackaged: app.isPackaged,
-  }));
+  ipcMain.handle('sb:get-app-info', () => {
+    const meta = readBuildMeta();
+    const cfg = loadConfig();
+    return {
+      name: APP_NAME,
+      version: getAppVersionTag(),
+      rawVersion: getRawAppVersion(),
+      versionSource: getVersionSource(),
+      builtAt: meta?.builtAt || null,
+      executablePath: getRunningExecutablePath(),
+      execProcessPath: process.execPath,
+      isPortable: isPortableExecutable(),
+      lastInstalledTag: cfg.lastInstalledTag || null,
+      dataDir: DATA_DIR,
+      backupsDir: BACKUPS_DIR,
+      configFile: CONFIG_FILE,
+      logFile: LOG_FILE,
+      githubRepo: GITHUB_REPO,
+      releasesUrl: `https://github.com/${GITHUB_REPO}/releases/latest`,
+      isPackaged: app.isPackaged,
+    };
+  });
 
   ipcMain.handle('sb:get-config', () => loadConfig());
   ipcMain.handle('sb:update-config', (_event, patch) => saveConfig(patch));
@@ -1128,21 +1189,33 @@ function registerIpcHandlers(mainWindow) {
   ipcMain.handle('sb:check-for-updates', async () => {
     const currentRaw = getRawAppVersion();
     const currentTag = getAppVersionTag();
+    const versionSource = getVersionSource();
+    const executablePath = getRunningExecutablePath();
+    const isPortable = isPortableExecutable();
+    const cfg = loadConfig();
     try {
       const raw = await httpsRequestBuffer(RELEASES_API);
       const release = JSON.parse(raw.toString('utf-8'));
-      const latestTag = String(release?.tag_name || '').trim();
+      const latestRaw = stripVersionPrefix(release?.tag_name || '');
+      const latestTag = latestRaw ? `v${latestRaw}` : '';
       const releaseUrl = String(release?.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`);
-      const hasUpdate = Boolean(latestTag) && isNewerVersion(latestTag, currentRaw);
+      // Always compare strictly against the running binary's own version (never suppress via config alone)
+      const hasUpdate = Boolean(latestRaw) && isNewerVersion(latestRaw, currentRaw);
       const asset = pickBestReleaseAsset(release?.assets || []);
 
-      log(`Checked updates: current=${currentTag}, latest=${latestTag || 'none'}, asset=${asset?.name || 'none'}`);
+      log(
+        `Checked updates: current=${currentTag} (source=${versionSource}), latest=${latestTag || 'none'}, hasUpdate=${hasUpdate}, exe=${executablePath}, portable=${isPortable}, asset=${asset?.name || 'none'}`
+      );
 
       return {
         ok: true,
         currentVersion: currentTag,
         latestVersion: latestTag || currentTag,
         hasUpdate,
+        versionSource,
+        executablePath,
+        isPortable,
+        lastInstalledTag: cfg.lastInstalledTag || null,
         releaseName: String(release?.name || latestTag || ''),
         releaseUrl,
         publishedAt: String(release?.published_at || ''),
@@ -1160,6 +1233,10 @@ function registerIpcHandlers(mainWindow) {
       return {
         ok: false,
         currentVersion: currentTag,
+        versionSource,
+        executablePath,
+        isPortable,
+        lastInstalledTag: cfg.lastInstalledTag || null,
         error: msg,
         releasesUrl: `https://github.com/${GITHUB_REPO}/releases/latest`,
       };
@@ -1169,6 +1246,10 @@ function registerIpcHandlers(mainWindow) {
   ipcMain.handle('sb:download-and-apply-update', async (_event, payload) => {
     const downloadUrl = String(payload?.downloadUrl || '');
     const assetName = sanitizeFileName(payload?.assetName || 'update.exe', 'update.exe');
+    const explicitTagRaw = stripVersionPrefix(payload?.targetTag || '');
+    const assetVerMatch = /v?(\d+\.\d+\.\d+(?:[-.][0-9A-Za-z]+)?)/i.exec(assetName);
+    const targetTagRaw = explicitTagRaw || stripVersionPrefix(assetVerMatch?.[1] || '');
+    const targetTag = targetTagRaw ? `v${targetTagRaw}` : '';
 
     if (!isAllowedGitHubUrl(downloadUrl)) {
       throw new Error('Invalid download URL. Only official GitHub HTTPS release assets are allowed.');
@@ -1186,7 +1267,17 @@ function registerIpcHandlers(mainWindow) {
       });
     });
 
-    log(`Downloaded update asset: ${dlPath}`);
+    const dlStat = fs.statSync(dlPath);
+    if (!dlStat.isFile() || dlStat.size <= 0) {
+      throw new Error('Downloaded update file is empty or missing.');
+    }
+
+    const oldVersionTag = getAppVersionTag();
+    const targetExe = getRunningExecutablePath();
+    const isPortable = isPortableExecutable();
+    log(
+      `Downloaded update asset: ${dlPath} (${dlStat.size} bytes) | oldVersion=${oldVersionTag} | targetVersion=${targetTag || 'unknown'} | targetExe=${targetExe} | portable=${isPortable}`
+    );
 
     if (!app.isPackaged) {
       sendStatus({
@@ -1197,6 +1288,12 @@ function registerIpcHandlers(mainWindow) {
       return { ok: true, mode: 'dev', path: dlPath };
     }
 
+    // Record the newly installed release tag in config.json right before launching the updater
+    if (targetTag) {
+      saveConfig({ lastInstalledTag: targetTag });
+      log(`Recorded lastInstalledTag=${targetTag} in ${CONFIG_FILE}`);
+    }
+
     // Release asset is a Setup.exe installer — launch silently and restart
     if (assetName.toLowerCase().includes('setup') && assetName.toLowerCase().endsWith('.exe')) {
       sendStatus({
@@ -1204,7 +1301,7 @@ function registerIpcHandlers(mainWindow) {
         message: 'Launching SaveBridgeVI-Setup installer...',
         progress: 100,
       });
-      log(`Launching silent installer update: ${dlPath}`);
+      log(`Launching silent installer update: ${dlPath} (oldVersion=${oldVersionTag}, targetVersion=${targetTag || 'unknown'})`);
       const child = spawn(
         dlPath,
         ['/SILENT', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS'],
@@ -1244,36 +1341,96 @@ function registerIpcHandlers(mainWindow) {
       newExe = foundExe;
     }
 
-    const currentExe = process.execPath;
+    const newStat = fs.statSync(newExe);
+    if (!newStat.isFile() || newStat.size <= 0) {
+      throw new Error('Extracted update executable is empty or missing.');
+    }
+
+    const escapeBat = (v) => String(v || '').replace(/%/g, '%%');
+    const targetExeName = path.basename(targetExe);
+    const staleMarker = path.join(os.tmpdir(), 'savebridge_update_marker.json');
     const pid = process.pid;
     const updaterBat = path.join(tmpDir, 'apply_update.bat');
     const batContent = [
       '@echo off',
-      'setlocal',
+      'setlocal EnableExtensions',
+      `set "TARGET_EXE=${escapeBat(targetExe)}"`,
+      `set "TARGET_NAME=${escapeBat(targetExeName)}"`,
+      `set "NEW_EXE=${escapeBat(newExe)}"`,
+      `set "TMP_DIR=${escapeBat(tmpDir)}"`,
+      `set "LOG_FILE=${escapeBat(LOG_FILE)}"`,
+      `set "STALE_MARKER=${escapeBat(staleMarker)}"`,
+      `set "OLD_VERSION=${escapeBat(oldVersionTag)}"`,
+      `set "TARGET_VERSION=${escapeBat(targetTag || 'unknown')}"`,
+      `set "APP_PID=${pid}"`,
+      '>>"%LOG_FILE%" echo [%date% %time%] [updater] Swap started: oldVersion=%OLD_VERSION% targetVersion=%TARGET_VERSION% targetExe="%TARGET_EXE%" newExe="%NEW_EXE%"',
+      'set WAIT_COUNT=0',
       ':wait_exit',
-      `tasklist /FI "PID eq ${pid}" 2>NUL | find /I "${pid}" >NUL`,
-      'if "%ERRORLEVEL%"=="0" (',
+      'set /a WAIT_COUNT+=1',
+      'if %WAIT_COUNT% GTR 30 goto wait_timeout',
+      'tasklist /FI "PID eq %APP_PID%" /NH 2>NUL | find /I "%APP_PID%" >NUL',
+      'if "%ERRORLEVEL%"=="0" goto wait_sleep',
+      'tasklist /FI "IMAGENAME eq SaveBridgeVI.exe" /NH 2>NUL | find /I "SaveBridgeVI.exe" >NUL',
+      'if "%ERRORLEVEL%"=="0" goto wait_sleep',
+      'if /I "%TARGET_NAME%"=="SaveBridgeVI.exe" goto wait_done',
+      'tasklist /FI "IMAGENAME eq %TARGET_NAME%" /NH 2>NUL | find /I "%TARGET_NAME%" >NUL',
+      'if "%ERRORLEVEL%"=="0" goto wait_sleep',
+      'goto wait_done',
+      ':wait_sleep',
+      'timeout /t 1 /nobreak >NUL',
+      'goto wait_exit',
+      ':wait_timeout',
+      '>>"%LOG_FILE%" echo [%date% %time%] [updater] Warning: wait loop reached 30s timeout; proceeding with swap attempt.',
+      ':wait_done',
+      '>>"%LOG_FILE%" echo [%date% %time%] [updater] All SaveBridge processes exited (checks=%WAIT_COUNT%).',
+      'set DEL_RETRIES=0',
+      ':delete_old',
+      'if not exist "%TARGET_EXE%" goto delete_done',
+      'del /F /Q "%TARGET_EXE%" >NUL 2>&1',
+      'if not exist "%TARGET_EXE%" goto delete_done',
+      'set /a DEL_RETRIES+=1',
+      'if %DEL_RETRIES% LSS 20 (',
       '    timeout /t 1 /nobreak >NUL',
-      '    goto wait_exit',
+      '    goto delete_old',
       ')',
-      'set RETRIES=0',
-      ':copy_exe',
-      `copy /Y "${newExe}" "${currentExe}" >NUL 2>&1`,
-      'if errorlevel 1 (',
-      '    set /a RETRIES+=1',
-      '    if %RETRIES% LSS 15 (',
-      '        timeout /t 1 /nobreak >NUL',
-      '        goto copy_exe',
-      '    )',
+      '>>"%LOG_FILE%" echo [%date% %time%] [updater] Warning: could not delete old target after 20 retries; attempting overwrite.',
+      ':delete_done',
+      '>>"%LOG_FILE%" echo [%date% %time%] [updater] Old executable ready for replacement (delRetries=%DEL_RETRIES%).',
+      'set MOVE_RETRIES=0',
+      ':place_new',
+      'move /Y "%NEW_EXE%" "%TARGET_EXE%" >NUL 2>&1',
+      'if not errorlevel 1 goto verify_new',
+      'copy /Y "%NEW_EXE%" "%TARGET_EXE%" >NUL 2>&1',
+      'if not errorlevel 1 goto verify_new',
+      'set /a MOVE_RETRIES+=1',
+      'if %MOVE_RETRIES% LSS 20 (',
+      '    timeout /t 1 /nobreak >NUL',
+      '    goto place_new',
       ')',
-      `start "" "${currentExe}"`,
-      `rmdir /S /Q "${tmpDir}"`,
+      '>>"%LOG_FILE%" echo [%date% %time%] [updater] ERROR: failed to move/copy "%NEW_EXE%" to "%TARGET_EXE%" after 20 retries. Temp file kept.',
+      'exit /b 1',
+      ':verify_new',
+      'if not exist "%TARGET_EXE%" goto verify_failed',
+      'set "FILESIZE=0"',
+      'for %%F in ("%TARGET_EXE%") do set "FILESIZE=%%~zF"',
+      'if "%FILESIZE%"=="0" goto verify_failed',
+      '>>"%LOG_FILE%" echo [%date% %time%] [updater] Swap verified OK: "%TARGET_EXE%" (%FILESIZE% bytes, moveRetries=%MOVE_RETRIES%).',
+      'if exist "%STALE_MARKER%" del /F /Q "%STALE_MARKER%" >NUL 2>&1',
+      '>>"%LOG_FILE%" echo [%date% %time%] [updater] Relaunching "%TARGET_EXE%"',
+      'start "" "%TARGET_EXE%"',
+      'rmdir /S /Q "%TMP_DIR%" >NUL 2>&1',
+      'exit /b 0',
+      ':verify_failed',
+      '>>"%LOG_FILE%" echo [%date% %time%] [updater] ERROR: target missing or 0 bytes after swap ("%TARGET_EXE%"). Temp file kept at "%NEW_EXE%".',
+      'exit /b 2',
       '',
     ].join('\r\n');
 
     fs.writeFileSync(updaterBat, batContent, 'utf-8');
     sendStatus({ phase: 'installing', message: 'Swapping executable and restarting...', progress: 100 });
-    log(`Applying portable exe swap: ${newExe} -> ${currentExe} (preserving ${DATA_DIR})`);
+    log(
+      `Launching swap script: ${updaterBat} | oldVersion=${oldVersionTag} | targetVersion=${targetTag || 'unknown'} | newExe=${newExe} -> targetExe=${targetExe} (preserving ${DATA_DIR})`
+    );
 
     const updater = spawn('cmd.exe', ['/c', updaterBat], {
       detached: true,
@@ -1282,14 +1439,16 @@ function registerIpcHandlers(mainWindow) {
     });
     updater.unref();
     setTimeout(() => app.quit(), 400);
-    return { ok: true, mode: 'portable' };
+    return { ok: true, mode: 'portable', targetExe };
   });
 }
 
 function createMainWindow() {
   ensureDataDirs();
   loadConfig();
-  log(`Starting ${APP_NAME} ${getAppVersionTag()} (packaged=${app.isPackaged})`);
+  log(
+    `Starting ${APP_NAME} ${getAppVersionTag()} (source=${getVersionSource()}, packaged=${app.isPackaged}, portable=${isPortableExecutable()}, exe=${getRunningExecutablePath()})`
+  );
 
   const iconPath = path.join(__dirname, '..', 'build', 'icon.ico');
   const preloadPath = path.join(__dirname, 'preload.cjs');

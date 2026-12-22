@@ -2,6 +2,12 @@ export interface DesktopAppInfo {
   name: string;
   version: string;
   rawVersion?: string;
+  versionSource?: 'build-meta.json' | 'package.json';
+  builtAt?: string | null;
+  executablePath?: string;
+  execProcessPath?: string;
+  isPortable?: boolean;
+  lastInstalledTag?: string | null;
   dataDir: string;
   backupsDir: string;
   configFile: string;
@@ -80,6 +86,7 @@ export interface PortProfileExportResult {
 export interface DesktopConfig {
   last_backup: string | null;
   auto_backup: boolean;
+  lastInstalledTag?: string | null;
   portProfiles?: PortProfile[];
   activePortProfileId?: string | null;
 }
@@ -101,6 +108,10 @@ export interface UpdateCheckResult {
   currentVersion: string;
   latestVersion?: string;
   hasUpdate?: boolean;
+  versionSource?: 'build-meta.json' | 'package.json';
+  executablePath?: string;
+  isPortable?: boolean;
+  lastInstalledTag?: string | null;
   releaseName?: string;
   releaseUrl?: string;
   releasesUrl?: string;
@@ -164,8 +175,14 @@ export interface SaveBridgeDesktopAPI {
   checkForUpdates: () => Promise<UpdateCheckResult>;
   downloadAndApplyUpdate: (
     downloadUrl: string,
-    assetName: string
-  ) => Promise<{ ok: boolean; mode: 'dev' | 'installer' | 'portable'; path?: string }>;
+    assetName: string,
+    targetTag?: string
+  ) => Promise<{
+    ok: boolean;
+    mode: 'dev' | 'installer' | 'portable';
+    path?: string;
+    targetExe?: string;
+  }>;
   onUpdateStatus: (callback: (payload: UpdateProgressPayload) => void) => () => void;
 }
 

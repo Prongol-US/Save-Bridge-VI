@@ -22,8 +22,8 @@ contextBridge.exposeInMainWorld('saveBridgeDesktop', {
   exportToPortProfile: (payload) => ipcRenderer.invoke('sb:export-to-port-profile', payload),
   openPortFolder: (payload) => ipcRenderer.invoke('sb:open-port-folder', payload),
   checkForUpdates: () => ipcRenderer.invoke('sb:check-for-updates'),
-  downloadAndApplyUpdate: (downloadUrl, assetName) =>
-    ipcRenderer.invoke('sb:download-and-apply-update', { downloadUrl, assetName }),
+  downloadAndApplyUpdate: (downloadUrl, assetName, targetTag) =>
+    ipcRenderer.invoke('sb:download-and-apply-update', { downloadUrl, assetName, targetTag }),
   onUpdateStatus: (callback) => {
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on('sb:update-status', handler);

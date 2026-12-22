@@ -64,6 +64,71 @@ function isPortableExecutable() {
   return Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
 }
 
+function isInstalledAppLocation(exePath) {
+  if (isPortableExecutable()) return false;
+  const norm = String(exePath || '').replace(/\//g, '\\').toLowerCase();
+  return norm.includes('\\programs\\savebridge');
+}
+
+function extractAssetVersion(name) {
+  const m = /(?:^|[-_.\s])v?(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|pre)\.?[0-9A-Za-z]*)?)(?=$|[-_.\s])/i.exec(
+    String(name || '')
+  );
+  return m ? stripVersionPrefix(m[1]) : null;
+}
+
+function compareVersions(aTag, bTag) {
+  const a = parseVersion(aTag);
+  const b = parseVersion(bTag);
+  const maxLen = Math.max(a.length, b.length);
+  for (let i = 0; i < maxLen; i++) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av !== bv) return av > bv ? 1 : -1;
+  }
+  return 0;
+}
+
+function getLastSwapFailure() {
+  try {
+    if (!fs.existsSync(LOG_FILE)) return { failed: false, message: null };
+    const stat = fs.statSync(LOG_FILE);
+    const readSize = Math.min(stat.size, 16 * 1024);
+    const fd = fs.openSync(LOG_FILE, 'r');
+    const buf = Buffer.alloc(readSize);
+    fs.readSync(fd, buf, 0, readSize, Math.max(0, stat.size - readSize));
+    fs.closeSync(fd);
+    const lines = buf.toString('utf-8').split(/\r?\n/).filter(Boolean);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (!line.includes('[updater]')) continue;
+      if (/\bERROR\b|failed to copy|verification failed|relaunch failed/i.test(line)) {
+        return { failed: true, message: line.replace(/^.*?\[updater\]\s*/, '').trim() };
+      }
+      if (/Swap OK|Relaunched OK/i.test(line)) {
+        return { failed: false, message: null };
+      }
+    }
+  } catch {
+    // Ignore log read errors
+  }
+  return { failed: false, message: null };
+}
+
+function reconcileLastInstalledTag() {
+  const cfg = loadConfig();
+  if (!cfg.lastInstalledTag) return cfg;
+  const currentRaw = getRawAppVersion();
+  if (currentRaw && !isNewerVersion(cfg.lastInstalledTag, currentRaw)) {
+    const next = saveConfig({ lastInstalledTag: null });
+    log(
+      `Cleared stale lastInstalledTag=${cfg.lastInstalledTag} (running version ${getAppVersionTag()} is up to date)`
+    );
+    return next;
+  }
+  return cfg;
+}
+
 // All user data, backups, config, logs, and tools live in %LOCALAPPDATA%\SaveBridgeVI
 const LOCAL_APPDATA =
   process.env.LOCALAPPDATA ||
@@ -341,33 +406,74 @@ function downloadFileWithRedirects(url, destPath, onProgress, redirectsLeft = 6)
   });
 }
 
-function pickBestReleaseAsset(assets) {
-  if (!Array.isArray(assets)) return null;
+function pickBestReleaseAsset(assets, opts = {}) {
+  if (!Array.isArray(assets) || assets.length === 0) {
+    return { asset: null, assetWarning: 'This GitHub release has no downloadable assets.' };
+  }
 
-  // 1. Prefer portable executable asset
-  const portableExe = assets.find((a) => {
-    const n = String(a?.name || '').toLowerCase();
-    return n.includes('portable') && !n.includes('setup') && n.endsWith('.exe');
-  });
-  if (portableExe) return portableExe;
+  const latestRaw = stripVersionPrefix(opts.latestTag || '');
+  const currentRaw = stripVersionPrefix(opts.currentTag || '');
+  const isInstalled = Boolean(opts.isInstalled);
 
-  // 2. Next prefer any non-setup .exe
-  const nonSetupExe = assets.find((a) => {
-    const n = String(a?.name || '').toLowerCase();
-    return !n.includes('setup') && n.endsWith('.exe');
-  });
-  if (nonSetupExe) return nonSetupExe;
+  const exactMatch = [];
+  const unversioned = [];
+  const mismatched = [];
 
-  // 3. Next prefer a .zip update archive
-  const zipAsset = assets.find((a) => String(a?.name || '').toLowerCase().endsWith('.zip'));
-  if (zipAsset) return zipAsset;
+  for (const a of assets) {
+    const name = String(a?.name || '').trim();
+    const lower = name.toLowerCase();
+    if (!lower.endsWith('.exe') && !lower.endsWith('.zip')) continue;
+    const embeddedVer = extractAssetVersion(name);
+    if (embeddedVer) {
+      if (latestRaw && compareVersions(embeddedVer, latestRaw) === 0) {
+        exactMatch.push(a);
+      } else {
+        mismatched.push(a);
+      }
+    } else if (currentRaw && latestRaw && compareVersions(currentRaw, latestRaw) !== 0 && lower.includes(currentRaw.toLowerCase())) {
+      mismatched.push(a);
+    } else {
+      unversioned.push(a);
+    }
+  }
 
-  // 4. Only fall back to *Setup*.exe when no portable .exe or .zip exists
-  const setupExe = assets.find((a) => {
+  const isSetup = (a) => {
     const n = String(a?.name || '').toLowerCase();
     return n.includes('setup') && n.endsWith('.exe');
-  });
-  return setupExe || null;
+  };
+  const isPortable = (a) => {
+    const n = String(a?.name || '').toLowerCase();
+    return n.includes('portable') && !n.includes('setup') && n.endsWith('.exe');
+  };
+  const isNonSetupExe = (a) => {
+    const n = String(a?.name || '').toLowerCase();
+    return !n.includes('setup') && n.endsWith('.exe');
+  };
+  const isZip = (a) => String(a?.name || '').toLowerCase().endsWith('.zip');
+
+  const safePool = [...exactMatch, ...unversioned];
+  const findBest = (predicate) => exactMatch.find(predicate) || unversioned.find(predicate) || null;
+
+  const chosen = isInstalled
+    ? findBest(isSetup) || findBest(isPortable) || findBest(isNonSetupExe) || findBest(isZip)
+    : findBest(isPortable) || findBest(isNonSetupExe) || findBest(isZip) || findBest(isSetup);
+
+  if (chosen && safePool.includes(chosen)) {
+    return { asset: chosen, assetWarning: null };
+  }
+
+  if (mismatched.length > 0) {
+    const names = mismatched.map((a) => String(a?.name || '')).filter(Boolean).join(', ');
+    return {
+      asset: null,
+      assetWarning: `Release ${latestRaw ? `v${latestRaw}` : ''} only contains mismatched asset(s): ${names}. Refusing to download an older version.`,
+    };
+  }
+
+  return {
+    asset: null,
+    assetWarning: `No compatible Windows executable or archive was found on release ${latestRaw ? `v${latestRaw}` : ''}.`,
+  };
 }
 
 function listBackups() {
@@ -894,7 +1000,8 @@ function registerIpcHandlers(mainWindow) {
 
   ipcMain.handle('sb:get-app-info', () => {
     const meta = readBuildMeta();
-    const cfg = loadConfig();
+    const cfg = reconcileLastInstalledTag();
+    const swapStatus = getLastSwapFailure();
     return {
       name: APP_NAME,
       version: getAppVersionTag(),
@@ -905,6 +1012,8 @@ function registerIpcHandlers(mainWindow) {
       execProcessPath: process.execPath,
       isPortable: isPortableExecutable(),
       lastInstalledTag: cfg.lastInstalledTag || null,
+      lastSwapFailed: swapStatus.failed,
+      lastSwapError: swapStatus.message,
       dataDir: DATA_DIR,
       backupsDir: BACKUPS_DIR,
       configFile: CONFIG_FILE,
@@ -1192,7 +1301,9 @@ function registerIpcHandlers(mainWindow) {
     const versionSource = getVersionSource();
     const executablePath = getRunningExecutablePath();
     const isPortable = isPortableExecutable();
-    const cfg = loadConfig();
+    const isInstalled = isInstalledAppLocation(executablePath);
+    const cfg = reconcileLastInstalledTag();
+    const swapStatus = getLastSwapFailure();
     try {
       const raw = await httpsRequestBuffer(RELEASES_API);
       const release = JSON.parse(raw.toString('utf-8'));
@@ -1201,10 +1312,14 @@ function registerIpcHandlers(mainWindow) {
       const releaseUrl = String(release?.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`);
       // Always compare strictly against the running binary's own version (never suppress via config alone)
       const hasUpdate = Boolean(latestRaw) && isNewerVersion(latestRaw, currentRaw);
-      const asset = pickBestReleaseAsset(release?.assets || []);
+      const { asset, assetWarning } = pickBestReleaseAsset(release?.assets || [], {
+        latestTag,
+        currentTag,
+        isInstalled,
+      });
 
       log(
-        `Checked updates: current=${currentTag} (source=${versionSource}), latest=${latestTag || 'none'}, hasUpdate=${hasUpdate}, exe=${executablePath}, portable=${isPortable}, asset=${asset?.name || 'none'}`
+        `Checked updates: current=${currentTag} (source=${versionSource}), latest=${latestTag || 'none'}, hasUpdate=${hasUpdate}, exe=${executablePath}, portable=${isPortable}, installed=${isInstalled}, asset=${asset?.name || 'none'}${assetWarning ? `, warning=${assetWarning}` : ''}`
       );
 
       return {
@@ -1216,6 +1331,9 @@ function registerIpcHandlers(mainWindow) {
         executablePath,
         isPortable,
         lastInstalledTag: cfg.lastInstalledTag || null,
+        lastSwapFailed: swapStatus.failed,
+        lastSwapError: swapStatus.message,
+        assetWarning: hasUpdate ? assetWarning : null,
         releaseName: String(release?.name || latestTag || ''),
         releaseUrl,
         publishedAt: String(release?.published_at || ''),
@@ -1237,6 +1355,8 @@ function registerIpcHandlers(mainWindow) {
         executablePath,
         isPortable,
         lastInstalledTag: cfg.lastInstalledTag || null,
+        lastSwapFailed: swapStatus.failed,
+        lastSwapError: swapStatus.message,
         error: msg,
         releasesUrl: `https://github.com/${GITHUB_REPO}/releases/latest`,
       };
@@ -1247,12 +1367,19 @@ function registerIpcHandlers(mainWindow) {
     const downloadUrl = String(payload?.downloadUrl || '');
     const assetName = sanitizeFileName(payload?.assetName || 'update.exe', 'update.exe');
     const explicitTagRaw = stripVersionPrefix(payload?.targetTag || '');
-    const assetVerMatch = /v?(\d+\.\d+\.\d+(?:[-.][0-9A-Za-z]+)?)/i.exec(assetName);
-    const targetTagRaw = explicitTagRaw || stripVersionPrefix(assetVerMatch?.[1] || '');
+    const assetEmbeddedVer = extractAssetVersion(assetName);
+    const targetTagRaw = explicitTagRaw || stripVersionPrefix(assetEmbeddedVer || '');
     const targetTag = targetTagRaw ? `v${targetTagRaw}` : '';
 
     if (!isAllowedGitHubUrl(downloadUrl)) {
       throw new Error('Invalid download URL. Only official GitHub HTTPS release assets are allowed.');
+    }
+
+    // Refuse to download an asset whose filename embeds a different/older version than the target release
+    if (explicitTagRaw && assetEmbeddedVer && compareVersions(assetEmbeddedVer, explicitTagRaw) !== 0) {
+      const msg = `Refused mismatched update asset "${assetName}" (expected version v${explicitTagRaw}, asset appears to be v${assetEmbeddedVer}).`;
+      log(msg);
+      throw new Error(msg);
     }
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'savebridge_upd_'));
@@ -1346,132 +1473,175 @@ function registerIpcHandlers(mainWindow) {
       throw new Error('Extracted update executable is empty or missing.');
     }
 
-    const escapePs = (v) => String(v || '').replace(/'/g, "''");
-    const targetBaseName = path.basename(targetExe, path.extname(targetExe));
-    const staleMarker = path.join(os.tmpdir(), 'savebridge_update_marker.json');
+    const targetExeDir = path.dirname(targetExe);
     const pid = process.pid;
     const scriptPath = path.join(os.tmpdir(), 'savebridge-update.ps1');
 
     const psContent = [
+      'param(',
+      '  [Parameter(Mandatory=$true)][int]$OldPid,',
+      '  [Parameter(Mandatory=$true)][string]$DownloadPath,',
+      '  [Parameter(Mandatory=$true)][string]$TargetExe,',
+      '  [Parameter(Mandatory=$true)][string]$ExpectedTag,',
+      '  [Parameter(Mandatory=$true)][string]$LogPath',
+      ')',
+      '',
       "$ErrorActionPreference = 'Continue'",
-      `$oldPid = ${pid}`,
-      `$targetExe = '${escapePs(targetExe)}'`,
-      `$targetBaseName = '${escapePs(targetBaseName)}'`,
-      `$newExe = '${escapePs(newExe)}'`,
-      `$tmpDir = '${escapePs(tmpDir)}'`,
-      `$logFile = '${escapePs(LOG_FILE)}'`,
-      `$staleMarker = '${escapePs(staleMarker)}'`,
-      `$oldVersion = '${escapePs(oldVersionTag)}'`,
-      `$targetVersion = '${escapePs(targetTag || 'unknown')}'`,
       '',
       'function Write-SwapLog {',
       '  param([string]$Message)',
       '  try {',
-      '    $dir = Split-Path -Parent $logFile',
+      '    $dir = Split-Path -Parent $LogPath',
       '    if ($dir -and -not (Test-Path -LiteralPath $dir)) {',
       '      New-Item -ItemType Directory -Path $dir -Force | Out-Null',
       '    }',
       "    $ts = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss')",
-      '    Add-Content -LiteralPath $logFile -Value "[$ts] [updater] $Message" -Encoding UTF8',
+      '    Add-Content -LiteralPath $LogPath -Value "[$ts] [updater] $Message" -Encoding UTF8',
       '  } catch {}',
       '}',
       '',
-      'Write-SwapLog "Swap started: oldPid=$oldPid oldVersion=$oldVersion targetVersion=$targetVersion targetExe=$targetExe newExe=$newExe"',
+      'function Update-SaveBridgeShortcuts {',
+      '  param([string]$NewTarget)',
+      '  try {',
+      '    $wsh = New-Object -ComObject WScript.Shell',
+      '    $roots = @(',
+      "      [Environment]::GetFolderPath('Desktop'),",
+      "      [Environment]::GetFolderPath('CommonDesktopDirectory'),",
+      "      [Environment]::GetFolderPath('Programs'),",
+      "      [Environment]::GetFolderPath('CommonPrograms')",
+      '    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique',
+      '    foreach ($root in $roots) {',
+      "      $links = Get-ChildItem -LiteralPath $root -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | Where-Object {",
+      "        $_.Name -match 'Save[- ]?Bridge'",
+      '      }',
+      '      foreach ($lnk in $links) {',
+      '        try {',
+      '          $sc = $wsh.CreateShortcut($lnk.FullName)',
+      '          $cur = [string]$sc.TargetPath',
+      "          if ($cur -and ($cur.ToLowerInvariant() -ne $NewTarget.ToLowerInvariant())) {",
+      '            $sc.TargetPath = $NewTarget',
+      '            $sc.WorkingDirectory = Split-Path -Parent $NewTarget',
+      '            $sc.Save()',
+      '            Write-SwapLog "Updated shortcut: $($lnk.FullName) ($cur -> $NewTarget)"',
+      '          }',
+      '        } catch {',
+      '          Write-SwapLog "Could not update shortcut $($lnk.FullName): $($_.Exception.Message)"',
+      '        }',
+      '      }',
+      '    }',
+      '  } catch {',
+      '    Write-SwapLog "Shortcut scan error: $($_.Exception.Message)"',
+      '  }',
+      '}',
       '',
-      '# 1. Wait for exiting Electron PID and SaveBridge processes',
+      '$targetBaseName = [IO.Path]::GetFileNameWithoutExtension($TargetExe)',
+      '$targetDir = Split-Path -Parent $TargetExe',
+      '$downloadDir = Split-Path -Parent $DownloadPath',
+      '$staleMarker = Join-Path ([IO.Path]::GetTempPath()) "savebridge_update_marker.json"',
+      '',
+      'Write-SwapLog "Swap started: oldPid=$OldPid expectedTag=$ExpectedTag targetExe=$TargetExe downloadPath=$DownloadPath"',
+      '',
+      'if (-not (Test-Path -LiteralPath $DownloadPath)) {',
+      '  Write-SwapLog "ERROR: DownloadPath does not exist: $DownloadPath"',
+      '  exit 1',
+      '}',
+      '$srcLen = (Get-Item -LiteralPath $DownloadPath).Length',
+      'if ($srcLen -le 0) {',
+      '  Write-SwapLog "ERROR: DownloadPath is 0 bytes: $DownloadPath"',
+      '  exit 1',
+      '}',
+      '',
+      '# 1. Wait for exiting Electron PID and any running SaveBridge / SaveBridgeVI processes',
       'try {',
-      '  Wait-Process -Id $oldPid -Timeout 15 -ErrorAction SilentlyContinue',
+      '  Wait-Process -Id $OldPid -Timeout 15 -ErrorAction SilentlyContinue',
       '} catch {}',
       '',
-      'for ($i = 1; $i -le 20; $i++) {',
-      "  $running = @(Get-Process -Name 'SaveBridgeVI*' -ErrorAction SilentlyContinue)",
-      "  if ($targetBaseName -and ($targetBaseName -notlike 'SaveBridgeVI*')) {",
+      'for ($i = 1; $i -le 30; $i++) {',
+      "  $running = @()",
+      "  $running += @(Get-Process -Name 'SaveBridge' -ErrorAction SilentlyContinue)",
+      "  $running += @(Get-Process -Name 'SaveBridgeVI' -ErrorAction SilentlyContinue)",
+      "  $running += @(Get-Process -Name 'SaveBridge*' -ErrorAction SilentlyContinue)",
+      '  if ($targetBaseName) {',
       '    $running += @(Get-Process -Name $targetBaseName -ErrorAction SilentlyContinue)',
       '  }',
-      '  if ($running.Count -eq 0) {',
-      '    Write-SwapLog "All SaveBridge processes exited (check $i)."',
+      '  $uniquePids = @($running | Select-Object -ExpandProperty Id -Unique)',
+      '  if ($uniquePids.Count -eq 0) {',
+      '    Write-SwapLog "All SaveBridge/SaveBridgeVI processes exited (check $i)."',
       '    break',
       '  }',
       '  Start-Sleep -Milliseconds 500',
       '}',
       '',
-      '# 2. Wait 1 second so Windows releases file locks on the portable executable',
+      '# 2. Pause so Windows releases file locks on the target executable',
       'Start-Sleep -Seconds 1',
       '',
-      '# 3. Replace exact target executable with retry loop (up to 15 attempts, 500ms apart)',
-      '$swapped = $false',
-      '$lastError = $null',
-      '$swapMethod = $null',
-      'for ($attempt = 1; $attempt -le 15; $attempt++) {',
+      '$prevLen = -1',
+      '$prevWriteUtc = [DateTime]::MinValue',
+      'if (Test-Path -LiteralPath $TargetExe) {',
       '  try {',
-      '    if (-not (Test-Path -LiteralPath $newExe)) {',
-      '      $lastError = "Downloaded update file missing: $newExe"',
-      '      break',
-      '    }',
-      '    $targetDir = Split-Path -Parent $targetExe',
+      '    $prevItem = Get-Item -LiteralPath $TargetExe',
+      '    $prevLen = $prevItem.Length',
+      '    $prevWriteUtc = $prevItem.LastWriteTimeUtc',
+      "    Write-SwapLog \"Previous target: $TargetExe ($prevLen bytes, mtimeUtc=$($prevWriteUtc.ToString('o')))\"",
+      '  } catch {}',
+      '}',
+      '',
+      '# 3. Copy downloaded executable over exact target path (up to 20 attempts, 500ms apart)',
+      '$copied = $false',
+      '$lastError = $null',
+      'for ($attempt = 1; $attempt -le 20; $attempt++) {',
+      '  try {',
       '    if ($targetDir -and -not (Test-Path -LiteralPath $targetDir)) {',
       '      New-Item -ItemType Directory -Path $targetDir -Force | Out-Null',
       '    }',
-      '    if (Test-Path -LiteralPath $targetExe) {',
-      '      try {',
-      '        Remove-Item -LiteralPath $targetExe -Force -ErrorAction Stop',
-      '      } catch {',
-      '        $lastError = "Remove-Item attempt ${attempt}: $($_.Exception.Message)"',
-      '      }',
+      '    if (($attempt -ge 2) -and (Test-Path -LiteralPath $TargetExe)) {',
+      '      try { Remove-Item -LiteralPath $TargetExe -Force -ErrorAction Stop } catch {}',
       '    }',
-      '    try {',
-      '      Move-Item -LiteralPath $newExe -Destination $targetExe -Force -ErrorAction Stop',
-      "      $swapMethod = 'move'",
-      '    } catch {',
-      '      Copy-Item -LiteralPath $newExe -Destination $targetExe -Force -ErrorAction Stop',
-      "      $swapMethod = 'copy'",
-      '    }',
-      '    if (Test-Path -LiteralPath $targetExe) {',
-      '      $len = (Get-Item -LiteralPath $targetExe).Length',
-      '      if ($len -gt 0) {',
-      '        $swapped = $true',
-      '        Write-SwapLog "Swap OK ($swapMethod) on attempt $attempt`: $targetExe ($len bytes)"',
+      '    Copy-Item -LiteralPath $DownloadPath -Destination $TargetExe -Force -ErrorAction Stop',
+      '    if (Test-Path -LiteralPath $TargetExe) {',
+      '      $newItem = Get-Item -LiteralPath $TargetExe',
+      '      if ($newItem.Length -gt 0 -and $newItem.Length -eq $srcLen) {',
+      '        $copied = $true',
+      "        Write-SwapLog \"Swap OK on attempt $attempt`: $TargetExe ($($newItem.Length) bytes, mtimeUtc=$($newItem.LastWriteTimeUtc.ToString('o')), prevBytes=$prevLen, mtimeChanged=$($newItem.LastWriteTimeUtc -ne $prevWriteUtc))\"",
       '        break',
       '      }',
-      '      $lastError = "Target executable length is 0 bytes after $swapMethod"',
+      '      $lastError = "Size mismatch after copy (expected $srcLen, got $($newItem.Length))"',
       '    } else {',
-      '      $lastError = "Target executable not found after $swapMethod"',
+      '      $lastError = "Target executable missing after copy"',
       '    }',
       '  } catch {',
       '    $lastError = $_.Exception.Message',
       '  }',
-      '  Write-SwapLog "Swap attempt $attempt/15 failed: $lastError"',
+      '  Write-SwapLog "Copy attempt $attempt/20 failed: $lastError"',
       '  Start-Sleep -Milliseconds 500',
       '}',
       '',
-      'if (-not $swapped) {',
-      '  Write-SwapLog "ERROR: Failed to swap executable after 15 attempts. Last error: $lastError. Downloaded file kept at: $newExe"',
+      'if (-not $copied) {',
+      '  Write-SwapLog "ERROR: failed to copy $DownloadPath to $TargetExe after 20 attempts. Last error: $lastError. Download kept at $DownloadPath"',
       '  exit 1',
-      '}',
-      '',
-      '# 4. Final verification before cleanup and relaunch',
-      'if (-not (Test-Path -LiteralPath $targetExe) -or ((Get-Item -LiteralPath $targetExe).Length -le 0)) {',
-      '  Write-SwapLog "ERROR: Final verification failed for $targetExe"',
-      '  exit 2',
       '}',
       '',
       'if (Test-Path -LiteralPath $staleMarker) {',
       '  Remove-Item -LiteralPath $staleMarker -Force -ErrorAction SilentlyContinue',
       '}',
       '',
-      '# 5. Relaunch the exact swapped executable',
+      '# 4. Repair any Desktop or Start Menu SaveBridge/SaveBridgeVI shortcuts pointing elsewhere',
+      'Update-SaveBridgeShortcuts -NewTarget $TargetExe',
+      '',
+      '# 5. Always relaunch the exact swapped executable with its own working directory',
       'try {',
-      '  Start-Process -FilePath $targetExe -ErrorAction Stop',
-      '  Write-SwapLog "Relaunched OK: $targetExe"',
+      '  Start-Process -FilePath $TargetExe -WorkingDirectory $targetDir -ErrorAction Stop',
+      '  Write-SwapLog "Relaunched OK: $TargetExe (cwd=$targetDir)"',
       '} catch {',
-      '  Write-SwapLog "ERROR: Relaunch failed for $targetExe`: $($_.Exception.Message)"',
-      '  exit 3',
+      '  Write-SwapLog "ERROR: Relaunch failed for $TargetExe`: $($_.Exception.Message)"',
+      '  exit 2',
       '}',
       '',
       '# 6. Clean up temp download directory only (never %LOCALAPPDATA%\\SaveBridgeVI)',
       'try {',
-      '  if ($tmpDir -and (Test-Path -LiteralPath $tmpDir)) {',
-      '    Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue',
+      '  $sysTemp = [IO.Path]::GetTempPath().ToLowerInvariant()',
+      "  if ($downloadDir -and $downloadDir.ToLowerInvariant().StartsWith($sysTemp) -and ($downloadDir -match 'savebridge_upd_')) {",
+      '    Remove-Item -LiteralPath $downloadDir -Recurse -Force -ErrorAction SilentlyContinue',
       '  }',
       '} catch {}',
       'exit 0',
@@ -1481,7 +1651,7 @@ function registerIpcHandlers(mainWindow) {
     fs.writeFileSync(scriptPath, psContent, 'utf-8');
     sendStatus({ phase: 'installing', message: 'Swapping executable and restarting...', progress: 100 });
     log(
-      `Launching hidden PowerShell updater: ${scriptPath} | oldPid=${pid} | oldVersion=${oldVersionTag} | targetVersion=${targetTag || 'unknown'} | newExe=${newExe} -> targetExe=${targetExe} (preserving ${DATA_DIR})`
+      `Launching hidden PowerShell updater: ${scriptPath} | oldPid=${pid} | oldVersion=${oldVersionTag} | expectedTag=${targetTag || 'unknown'} | downloadPath=${newExe} -> targetExe=${targetExe} (cwd=${targetExeDir}, preserving ${DATA_DIR})`
     );
 
     const updater = spawn(
@@ -1495,6 +1665,16 @@ function registerIpcHandlers(mainWindow) {
         'Bypass',
         '-File',
         scriptPath,
+        '-OldPid',
+        String(pid),
+        '-DownloadPath',
+        newExe,
+        '-TargetExe',
+        targetExe,
+        '-ExpectedTag',
+        targetTag || 'unknown',
+        '-LogPath',
+        LOG_FILE,
       ],
       {
         detached: true,
@@ -1510,7 +1690,7 @@ function registerIpcHandlers(mainWindow) {
 
 function createMainWindow() {
   ensureDataDirs();
-  loadConfig();
+  reconcileLastInstalledTag();
   log(
     `Starting ${APP_NAME} ${getAppVersionTag()} (source=${getVersionSource()}, packaged=${app.isPackaged}, portable=${isPortableExecutable()}, exe=${getRunningExecutablePath()})`
   );

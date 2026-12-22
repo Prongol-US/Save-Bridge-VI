@@ -8,6 +8,8 @@ export interface DesktopAppInfo {
   execProcessPath?: string;
   isPortable?: boolean;
   lastInstalledTag?: string | null;
+  lastSwapFailed?: boolean;
+  lastSwapError?: string | null;
   dataDir: string;
   backupsDir: string;
   configFile: string;
@@ -112,6 +114,9 @@ export interface UpdateCheckResult {
   executablePath?: string;
   isPortable?: boolean;
   lastInstalledTag?: string | null;
+  lastSwapFailed?: boolean;
+  lastSwapError?: string | null;
+  assetWarning?: string | null;
   releaseName?: string;
   releaseUrl?: string;
   releasesUrl?: string;

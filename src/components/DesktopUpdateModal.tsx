@@ -139,27 +139,46 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
       const latestRaw = String(release.tag_name || '').trim().replace(/^[vV]+/, '').trim();
       const latestTag = latestRaw ? `v${latestRaw}` : '';
       const assets = Array.isArray(release.assets) ? release.assets : [];
-      const best =
-        assets.find((a) => {
+      const extractVer = (name: string): string | null => {
+        const m = /(?:^|[-_.\s])v?(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|pre)\.?[0-9A-Za-z]*)?)(?=$|[-_.\s])/i.exec(name);
+        return m ? m[1].replace(/^[vV]+/, '').trim() : null;
+      };
+      const exactMatch = assets.filter((a) => {
+        const n = String(a.name || '').trim();
+        const v = extractVer(n);
+        return Boolean(v && latestRaw && !isNewer(v, latestRaw) && !isNewer(latestRaw, v));
+      });
+      const unversioned = assets.filter((a) => {
+        const n = String(a.name || '').trim();
+        return !extractVer(n) && (n.toLowerCase().endsWith('.exe') || n.toLowerCase().endsWith('.zip'));
+      });
+      const pickFrom = (pool: typeof assets) =>
+        pool.find((a) => {
           const n = String(a.name || '').toLowerCase();
           return n.includes('portable') && !n.includes('setup') && n.endsWith('.exe');
         }) ??
-        assets.find((a) => {
+        pool.find((a) => {
           const n = String(a.name || '').toLowerCase();
           return !n.includes('setup') && n.endsWith('.exe');
         }) ??
-        assets.find((a) => String(a.name || '').toLowerCase().endsWith('.zip')) ??
-        assets.find((a) => {
+        pool.find((a) => String(a.name || '').toLowerCase().endsWith('.zip')) ??
+        pool.find((a) => {
           const n = String(a.name || '').toLowerCase();
           return n.includes('setup') && n.endsWith('.exe');
         }) ??
         null;
+      const best = pickFrom(exactMatch) ?? pickFrom(unversioned);
+      const hasUpdate = Boolean(latestRaw) && isNewer(latestRaw, BUILD_VERSION_TAG);
 
       setUpdateResult({
         ok: true,
         currentVersion: BUILD_VERSION_TAG,
         latestVersion: latestTag || BUILD_VERSION_TAG,
-        hasUpdate: Boolean(latestRaw) && isNewer(latestRaw, BUILD_VERSION_TAG),
+        hasUpdate,
+        assetWarning:
+          hasUpdate && !best
+            ? `Release ${latestTag} has no matching ${latestTag} build asset. Refusing to download a mismatched older version.`
+            : null,
         releaseName: String(release.name || latestTag || ''),
         releaseUrl: String(release.html_url || RELEASES_PAGE_URL),
         publishedAt: String(release.published_at || ''),
@@ -219,6 +238,7 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
   const lastInstalledMismatch =
     Boolean(appInfo?.lastInstalledTag) &&
     Boolean(appInfo?.version) &&
+    Boolean(appInfo?.lastSwapFailed) &&
     isNewer(appInfo!.lastInstalledTag!, appInfo!.version);
 
   return (
@@ -301,7 +321,8 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
                 <div className="flex items-start gap-1.5 pt-1.5 border-t border-[#1c232f] text-amber-200">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
                   <span>
-                    Last update targeted <span className="font-mono">{appInfo?.lastInstalledTag}</span>, but this running executable reports <span className="font-mono">{appInfo?.version}</span>. Check that you launched the updated file path above.
+                    Last update to <span className="font-mono">{appInfo?.lastInstalledTag}</span> reported a swap failure while running <span className="font-mono">{appInfo?.version}</span>
+                    {appInfo?.lastSwapError ? `: ${appInfo.lastSwapError}` : '.'}
                   </span>
                 </div>
               )}
@@ -371,10 +392,17 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
                       className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-[#041f15] transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0"
                     >
                       <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                      Download from GitHub
+                      {updateResult.asset ? 'Download from GitHub' : 'Open Release Page'}
                     </a>
                   )}
                 </div>
+
+                {updateResult.assetWarning && (
+                  <div className="flex items-start gap-2 rounded border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
+                    <span>{updateResult.assetWarning}</span>
+                  </div>
+                )}
 
                 <p className="text-[11px] text-[#7c889b]">
                   Backups and settings inside <span className="font-mono text-[#c6d0dd]">{displayDataDir}</span> will be preserved.

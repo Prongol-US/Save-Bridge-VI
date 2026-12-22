@@ -49,12 +49,15 @@ Converting manually between these layouts makes it easy to misplace files, accid
 
 ## Download & Launch (No Setup Required)
 
-1. Open this repository's **Releases** page on GitHub and download **`SaveBridge-v1.0.0-portable.exe`** directly.
-   - To try newer builds before a tagged release is published, open the **Actions** tab, select the latest successful **Build Windows EXE** workflow run, and download **SaveBridge-Windows-x64** from **Artifacts**. Actions artifacts download as a `.zip` archive—**extract the `.zip` first** using File Explorer (**Extract All...**) or 7-Zip to get **`SaveBridge-v1.0.0-portable.exe`**. Do not run the executable from inside the unextracted `.zip`.
-2. Double-click **`SaveBridge-v1.0.0-portable.exe`** to launch SaveBridge immediately—no installation, Node.js, or extra runtimes needed.
+1. Open this repository's **Releases** page on GitHub and download either:
+   - **`SaveBridgeVI-Setup.exe`** *(recommended installer)* — installs per-user to `%LOCALAPPDATA%\Programs\SaveBridgeVI` with **no admin rights required**, creates Start Menu and optional Desktop shortcuts, and keeps your backups/settings safely inside `%LOCALAPPDATA%\SaveBridgeVI\`.
+   - **`SaveBridge-v1.0.0-portable.exe`** *(standalone portable build)* — run directly without installing.
+   - To try newer builds before a tagged release is published, open the **Actions** tab, select the latest successful **Build Windows EXE** workflow run, and download **SaveBridge-Windows-x64** from **Artifacts**. Actions artifacts download as a `.zip` archive—**extract the `.zip` first** using File Explorer (**Extract All...**) or 7-Zip to get the `.exe` files. Do not run an executable from inside the unextracted `.zip`.
+2. Double-click **`SaveBridgeVI-Setup.exe`** (or **`SaveBridge-v1.0.0-portable.exe`**) to launch SaveBridge immediately—no Node.js or extra runtimes needed.
+3. Click **Check for Updates** inside the app to check `Prongol-US/Save-Bridge-VI` for newer releases, install updates cleanly, and preserve all backups and config in `%LOCALAPPDATA%\SaveBridgeVI\`.
 
 > [!NOTE]
-> **Windows SmartScreen notice:** Because portable builds are unsigned, Windows may display *"Windows protected your PC"* / *"Unknown publisher"* the first time you launch the app. Click **More info**, then **Run anyway** if you downloaded it directly from this repository.
+> **Windows SmartScreen notice:** Because builds are unsigned, Windows may display *"Windows protected your PC"* / *"Unknown publisher"* the first time you launch the app. Click **More info**, then **Run anyway** if you downloaded it directly from this repository.
 
 ---
 

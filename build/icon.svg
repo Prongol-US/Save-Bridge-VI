@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#171d27" />
+      <stop offset="100%" stop-color="#0b0d11" />
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981" />
+      <stop offset="100%" stop-color="#34d399" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded dark utility tile -->
+  <rect x="48" y="48" width="928" height="928" rx="208" ry="208" fill="url(#bgGrad)" stroke="#2c3647" stroke-width="24" />
+
+  <!-- Subtle inner top edge highlight -->
+  <rect x="84" y="84" width="856" height="856" rx="176" ry="176" fill="none" stroke="#10b981" stroke-opacity="0.18" stroke-width="8" />
+
+  <!-- Left container bracket (Save Garage folder silhouette) -->
+  <path
+    d="M 276 268 L 220 268 C 194 268 176 286 176 312 L 176 712 C 176 738 194 756 220 756 L 276 756"
+    fill="none"
+    stroke="#e6edf3"
+    stroke-width="64"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Right container bracket (Port save container silhouette) -->
+  <path
+    d="M 748 268 L 804 268 C 830 268 848 286 848 312 L 848 712 C 848 738 830 756 804 756 L 748 756"
+    fill="none"
+    stroke="#e6edf3"
+    stroke-width="64"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Top bridge arrow (left -> right) -->
+  <path
+    d="M 308 418 L 688 418"
+    fill="none"
+    stroke="url(#emeraldGrad)"
+    stroke-width="66"
+    stroke-linecap="round"
+  />
+  <path
+    d="M 592 318 L 700 418 L 592 518"
+    fill="none"
+    stroke="#34d399"
+    stroke-width="66"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Bottom bridge arrow (right -> left) -->
+  <path
+    d="M 716 606 L 336 606"
+    fill="none"
+    stroke="#10b981"
+    stroke-width="66"
+    stroke-linecap="round"
+  />
+  <path
+    d="M 432 506 L 324 606 L 432 706"
+    fill="none"
+    stroke="#10b981"
+    stroke-width="66"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

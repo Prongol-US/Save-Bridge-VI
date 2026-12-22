@@ -11,6 +11,7 @@ import {
   Download,
   FolderOutput,
   Info,
+  RefreshCw,
   RotateCcw,
   XCircle,
 } from 'lucide-react';
@@ -38,6 +39,7 @@ import { ReverseSlotMappingTable } from './components/ReverseSlotMappingTable';
 import { ReverseInspectorPanel } from './components/ReverseInspectorPanel';
 import { ReverseOutputTreeView } from './components/ReverseOutputTreeView';
 import { GuideView } from './components/GuideView';
+import { DesktopUpdateModal } from './components/DesktopUpdateModal';
 import {
   getCandidateFileById,
   getSelectedReferenceVersion,
@@ -115,6 +117,7 @@ export default function App() {
   const [processError, setProcessError] = useState<string | null>(null);
   const [exportStatus, setExportStatus] = useState<ExportStatus>({ state: 'idle' });
   const [showAllIssues, setShowAllIssues] = useState(false);
+  const [updatesModalOpen, setUpdatesModalOpen] = useState(false);
 
   const enrichSlots = useCallback(
     async (
@@ -668,6 +671,20 @@ export default function App() {
   const canUseDirectWrite = supportsDirectoryPicker();
 
   // === Export handlers dispatching cleanly by direction ===
+  const maybeSaveDesktopBackup = useCallback(async (label: string, blob: Blob) => {
+    const desktop = window.saveBridgeDesktop;
+    if (!desktop) return null;
+    try {
+      const cfg = await desktop.getConfig();
+      if (!cfg.auto_backup) return null;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const saved = await desktop.saveBackupZip(label, bytes);
+      return saved.fileName;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const handleExportZip = useCallback(async () => {
     if (activeIncludedCount === 0) return;
     setExportStatus({ state: 'working', message: 'Preparing archive...', progress: 5 });
@@ -680,10 +697,11 @@ export default function App() {
             setExportStatus({ state: 'working', message, progress });
           }
         );
+        const backupName = await maybeSaveDesktopBackup('savegarage', result.blob);
         setExportStatus({
           state: 'success',
           method: 'zip',
-          summary: `Exported ${result.fileCount} files (${formatBytes(result.totalBytes)}) into ${result.targetName}. Extract the ZIP to access your Save Garage slot folders.`,
+          summary: `Exported ${result.fileCount} files (${formatBytes(result.totalBytes)}) into ${result.targetName}. Extract the ZIP to access your Save Garage slot folders.${backupName ? ` Backup saved to %LOCALAPPDATA%\\SaveBridgeVI\\backups\\${backupName}.` : ''}`,
           fileCount: result.fileCount,
           totalBytes: result.totalBytes,
           targetName: result.targetName,
@@ -692,10 +710,11 @@ export default function App() {
         const result = await exportAsZip(slots, refSlots, exportOptions, (message, progress) => {
           setExportStatus({ state: 'working', message, progress });
         });
+        const backupName = await maybeSaveDesktopBackup('port', result.blob);
         setExportStatus({
           state: 'success',
           method: 'zip',
-          summary: `Exported ${result.fileCount} files (${formatBytes(result.totalBytes)}) into ${result.targetName}. Extract the ZIP before copying the Name~hash folders into your save directory.`,
+          summary: `Exported ${result.fileCount} files (${formatBytes(result.totalBytes)}) into ${result.targetName}. Extract the ZIP before copying the Name~hash folders into your save directory.${backupName ? ` Backup saved to %LOCALAPPDATA%\\SaveBridgeVI\\backups\\${backupName}.` : ''}`,
           fileCount: result.fileCount,
           totalBytes: result.totalBytes,
           targetName: result.targetName,
@@ -716,6 +735,7 @@ export default function App() {
     slots,
     refSlots,
     exportOptions,
+    maybeSaveDesktopBackup,
   ]);
 
   const handleWriteDirect = useCallback(async () => {
@@ -912,6 +932,14 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setUpdatesModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#2a3342] bg-[#12161d] px-3.5 py-2 text-xs font-medium text-[#b7c2d0] transition-colors hover:border-[#3e4b60] hover:text-[#f0f4f8] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Check for Updates
+            </button>
             {hasAnyFilesInActiveMode && (
               <button
                 type="button"
@@ -1348,6 +1376,11 @@ export default function App() {
           </button>
         </div>
       </footer>
+
+      <DesktopUpdateModal
+        open={updatesModalOpen}
+        onClose={() => setUpdatesModalOpen(false)}
+      />
     </div>
   );
 }

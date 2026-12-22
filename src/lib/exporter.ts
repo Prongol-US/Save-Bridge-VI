@@ -476,7 +476,7 @@ export async function exportAsZip(
   refSlots: Record<string, ReferenceSlot>,
   options: ExportOptions,
   onProgress?: (message: string, progress: number) => void
-): Promise<{ fileCount: number; totalBytes: number; targetName: string }> {
+): Promise<{ fileCount: number; totalBytes: number; targetName: string; blob: Blob }> {
   const included = slots.filter((s) => s.included);
   if (included.length === 0) {
     throw new Error('Select at least one save slot to export.');
@@ -527,7 +527,7 @@ export async function exportAsZip(
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 
   onProgress?.('Download ready', 100);
-  return { fileCount, totalBytes, targetName: fileName };
+  return { fileCount, totalBytes, targetName: fileName, blob };
 }
 
 export async function writeDirectlyToFolder(

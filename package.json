@@ -31,9 +31,16 @@
     ],
     "win": {
       "icon": "build/icon.ico",
+      "executableName": "SaveBridgeVI",
       "target": [
         {
           "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "dir",
           "arch": [
             "x64"
           ]

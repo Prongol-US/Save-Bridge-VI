@@ -37,13 +37,35 @@ jobs:
       - name: Build frontend bundle
         run: npm run build
 
-      - name: Build Windows portable executable
-        run: npx electron-builder --win portable --x64 --publish never
+      - name: Build Windows portable executable and unpacked app
+        run: npx electron-builder --win portable dir --x64 --publish never
 
-      - name: Upload Windows EXE artifact
+      - name: Build SaveBridgeVI-Setup.exe with Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $candidates = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            )
+            $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $found) {
+              choco install innosetup -y --no-progress
+              $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            }
+            if (-not $found) {
+              throw "Inno Setup compiler (ISCC.exe) could not be found."
+            }
+            & $found installer.iss
+          } else {
+            & $iscc.Source installer.iss
+          }
+
+      - name: Upload Windows installer and portable EXE artifacts
         uses: actions/upload-artifact@v4
         with:
           name: SaveBridge-Windows-x64
-          path: release/**/*.exe
+          path: release/*.exe
           if-no-files-found: error
           retention-days: 30

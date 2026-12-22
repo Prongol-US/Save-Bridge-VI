@@ -658,7 +658,7 @@ export async function exportReverseAsZip(
   slots: ReverseSlotMapping[],
   options: ReverseExportOptions,
   onProgress?: (message: string, progress: number) => void
-): Promise<{ fileCount: number; totalBytes: number; targetName: string }> {
+): Promise<{ fileCount: number; totalBytes: number; targetName: string; blob: Blob }> {
   const entries = resolveReverseExportEntries(slots, options);
   if (entries.length === 0) {
     throw new Error('No inner "0" or "1" files found in the selected slots to export.');
@@ -699,7 +699,7 @@ export async function exportReverseAsZip(
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 
   onProgress?.('Download ready', 100);
-  return { fileCount: entries.length, totalBytes, targetName: fileName };
+  return { fileCount: entries.length, totalBytes, targetName: fileName, blob };
 }
 
 export async function writeReverseDirectlyToFolder(

@@ -1,5 +1,7 @@
 #define MyAppName "Save-Bridge-VI"
-#define MyAppVersion "1.0.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.1"
+#endif
 #define MyAppExeName "SaveBridgeVI.exe"
 
 [Setup]
@@ -28,6 +30,7 @@ Source: "release\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recurse
 ; Ensure LocalAppData folders exist and are never wiped on uninstall or upgrade
 Name: "{localappdata}\SaveBridgeVI"; Flags: uninsneveruninstall
 Name: "{localappdata}\SaveBridgeVI\backups"; Flags: uninsneveruninstall
+Name: "{localappdata}\SaveBridgeVI\tools"; Flags: uninsneveruninstall
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

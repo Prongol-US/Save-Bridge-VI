@@ -9,7 +9,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  CURRENT_APP_VERSION,
   GITHUB_REPO,
   RELEASES_API_URL,
   RELEASES_PAGE_URL,
@@ -20,6 +19,13 @@ import {
   type UpdateProgressPayload,
 } from '../types/desktop';
 import { formatBytes } from '../lib/format';
+
+function formatVersionTag(raw: string): string {
+  const clean = String(raw || '').replace(/^[vV]+/, '').trim();
+  return clean ? `v${clean}` : '';
+}
+
+const BUILD_VERSION_TAG = formatVersionTag(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '');
 
 interface DesktopUpdateModalProps {
   open: boolean;
@@ -135,17 +141,24 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
       const best =
         assets.find((a) => {
           const n = String(a.name || '').toLowerCase();
+          return n.includes('portable') && !n.includes('setup') && n.endsWith('.exe');
+        }) ??
+        assets.find((a) => {
+          const n = String(a.name || '').toLowerCase();
+          return !n.includes('setup') && n.endsWith('.exe');
+        }) ??
+        assets.find((a) => String(a.name || '').toLowerCase().endsWith('.zip')) ??
+        assets.find((a) => {
+          const n = String(a.name || '').toLowerCase();
           return n.includes('setup') && n.endsWith('.exe');
         }) ??
-        assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe')) ??
-        assets.find((a) => String(a.name || '').toLowerCase().endsWith('.zip')) ??
         null;
 
       setUpdateResult({
         ok: true,
-        currentVersion: CURRENT_APP_VERSION,
-        latestVersion: latestTag || CURRENT_APP_VERSION,
-        hasUpdate: Boolean(latestTag) && isNewer(latestTag, CURRENT_APP_VERSION),
+        currentVersion: BUILD_VERSION_TAG,
+        latestVersion: latestTag || BUILD_VERSION_TAG,
+        hasUpdate: Boolean(latestTag) && isNewer(latestTag, BUILD_VERSION_TAG),
         releaseName: String(release.name || latestTag || ''),
         releaseUrl: String(release.html_url || RELEASES_PAGE_URL),
         publishedAt: String(release.published_at || ''),
@@ -160,7 +173,7 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
     } catch (err) {
       setUpdateResult({
         ok: false,
-        currentVersion: CURRENT_APP_VERSION,
+        currentVersion: BUILD_VERSION_TAG,
         error: err instanceof Error ? err.message : 'Unable to reach GitHub releases.',
         releasesUrl: RELEASES_PAGE_URL,
       });
@@ -188,7 +201,9 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
     }
   };
 
-  const displayVersion = appInfo?.version ?? CURRENT_APP_VERSION;
+  const displayVersion = desktop
+    ? appInfo?.version || 'Loading...'
+    : BUILD_VERSION_TAG;
   const displayDataDir = appInfo?.dataDir ?? '%LOCALAPPDATA%\\SaveBridgeVI';
   const displayBackupsDir = appInfo?.backupsDir ?? '%LOCALAPPDATA%\\SaveBridgeVI\\backups';
 

@@ -13,21 +13,17 @@ const APP_NAME = 'Save-Bridge-VI';
 const GITHUB_REPO = 'Prongol-US/Save-Bridge-VI';
 const RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 
-// Read version from package.json so it stays in sync automatically
-function getAppVersion() {
-  try {
-    const pkgPath = path.join(__dirname, '..', 'package.json');
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-    const raw = String(pkg.version || '1.0.0').trim();
-    return raw.startsWith('v') || raw.startsWith('V') ? raw : `v${raw}`;
-  } catch {
-    return 'v1.0.0';
-  }
+// Single source of truth: strictly read the running version from Electron (package.json)
+function getRawAppVersion() {
+  return String(app.getVersion() || '').replace(/^[vV]+/, '').trim();
 }
 
-const APP_VERSION = getAppVersion();
+function getAppVersionTag() {
+  const raw = getRawAppVersion();
+  return raw ? `v${raw}` : '';
+}
 
-// All user data, backups, config, and logs live in %LOCALAPPDATA%\SaveBridgeVI
+// All user data, backups, config, logs, and tools live in %LOCALAPPDATA%\SaveBridgeVI
 const LOCAL_APPDATA =
   process.env.LOCALAPPDATA ||
   (process.platform === 'win32'
@@ -36,12 +32,14 @@ const LOCAL_APPDATA =
 
 const DATA_DIR = path.join(LOCAL_APPDATA, 'SaveBridgeVI');
 const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
+const TOOLS_DIR = path.join(DATA_DIR, 'tools');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const LOG_FILE = path.join(DATA_DIR, 'save_bridge.log');
 
 function ensureDataDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  fs.mkdirSync(TOOLS_DIR, { recursive: true });
 }
 
 function log(message) {
@@ -141,7 +139,7 @@ function httpsRequestBuffer(url, redirectsLeft = 5) {
       url,
       {
         headers: {
-          'User-Agent': `${APP_NAME}/${APP_VERSION}`,
+          'User-Agent': `${APP_NAME}/${getAppVersionTag() || 'unknown'}`,
           Accept: 'application/vnd.github+json',
         },
         timeout: 15000,
@@ -185,7 +183,7 @@ function downloadFileWithRedirects(url, destPath, onProgress, redirectsLeft = 6)
       url,
       {
         headers: {
-          'User-Agent': `${APP_NAME}/${APP_VERSION}`,
+          'User-Agent': `${APP_NAME}/${getAppVersionTag() || 'unknown'}`,
         },
         timeout: 60000,
       },
@@ -236,17 +234,31 @@ function downloadFileWithRedirects(url, destPath, onProgress, redirectsLeft = 6)
 
 function pickBestReleaseAsset(assets) {
   if (!Array.isArray(assets)) return null;
+
+  // 1. Prefer portable executable asset
+  const portableExe = assets.find((a) => {
+    const n = String(a?.name || '').toLowerCase();
+    return n.includes('portable') && !n.includes('setup') && n.endsWith('.exe');
+  });
+  if (portableExe) return portableExe;
+
+  // 2. Next prefer any non-setup .exe
+  const nonSetupExe = assets.find((a) => {
+    const n = String(a?.name || '').toLowerCase();
+    return !n.includes('setup') && n.endsWith('.exe');
+  });
+  if (nonSetupExe) return nonSetupExe;
+
+  // 3. Next prefer a .zip update archive
+  const zipAsset = assets.find((a) => String(a?.name || '').toLowerCase().endsWith('.zip'));
+  if (zipAsset) return zipAsset;
+
+  // 4. Only fall back to *Setup*.exe when no portable .exe or .zip exists
   const setupExe = assets.find((a) => {
     const n = String(a?.name || '').toLowerCase();
     return n.includes('setup') && n.endsWith('.exe');
   });
-  if (setupExe) return setupExe;
-
-  const anyExe = assets.find((a) => String(a?.name || '').toLowerCase().endsWith('.exe'));
-  if (anyExe) return anyExe;
-
-  const anyZip = assets.find((a) => String(a?.name || '').toLowerCase().endsWith('.zip'));
-  return anyZip || null;
+  return setupExe || null;
 }
 
 function listBackups() {
@@ -307,7 +319,8 @@ function registerIpcHandlers(mainWindow) {
 
   ipcMain.handle('sb:get-app-info', () => ({
     name: APP_NAME,
-    version: APP_VERSION,
+    version: getAppVersionTag(),
+    rawVersion: getRawAppVersion(),
     dataDir: DATA_DIR,
     backupsDir: BACKUPS_DIR,
     configFile: CONFIG_FILE,
@@ -344,20 +357,22 @@ function registerIpcHandlers(mainWindow) {
   });
 
   ipcMain.handle('sb:check-for-updates', async () => {
+    const currentRaw = getRawAppVersion();
+    const currentTag = getAppVersionTag();
     try {
       const raw = await httpsRequestBuffer(RELEASES_API);
       const release = JSON.parse(raw.toString('utf-8'));
       const latestTag = String(release?.tag_name || '').trim();
       const releaseUrl = String(release?.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`);
-      const hasUpdate = Boolean(latestTag) && isNewerVersion(latestTag, APP_VERSION);
+      const hasUpdate = Boolean(latestTag) && isNewerVersion(latestTag, currentRaw);
       const asset = pickBestReleaseAsset(release?.assets || []);
 
-      log(`Checked updates: current=${APP_VERSION}, latest=${latestTag || 'none'}`);
+      log(`Checked updates: current=${currentTag}, latest=${latestTag || 'none'}, asset=${asset?.name || 'none'}`);
 
       return {
         ok: true,
-        currentVersion: APP_VERSION,
-        latestVersion: latestTag || APP_VERSION,
+        currentVersion: currentTag,
+        latestVersion: latestTag || currentTag,
         hasUpdate,
         releaseName: String(release?.name || latestTag || ''),
         releaseUrl,
@@ -375,7 +390,7 @@ function registerIpcHandlers(mainWindow) {
       log(`Update check failed: ${msg}`);
       return {
         ok: false,
-        currentVersion: APP_VERSION,
+        currentVersion: currentTag,
         error: msg,
         releasesUrl: `https://github.com/${GITHUB_REPO}/releases/latest`,
       };
@@ -465,21 +480,31 @@ function registerIpcHandlers(mainWindow) {
     const updaterBat = path.join(tmpDir, 'apply_update.bat');
     const batContent = [
       '@echo off',
-      ':wait',
+      'setlocal',
+      ':wait_exit',
       `tasklist /FI "PID eq ${pid}" 2>NUL | find /I "${pid}" >NUL`,
       'if "%ERRORLEVEL%"=="0" (',
       '    timeout /t 1 /nobreak >NUL',
-      '    goto wait',
+      '    goto wait_exit',
       ')',
-      `copy /Y "${newExe}" "${currentExe}" >NUL`,
+      'set RETRIES=0',
+      ':copy_exe',
+      `copy /Y "${newExe}" "${currentExe}" >NUL 2>&1`,
+      'if errorlevel 1 (',
+      '    set /a RETRIES+=1',
+      '    if %RETRIES% LSS 15 (',
+      '        timeout /t 1 /nobreak >NUL',
+      '        goto copy_exe',
+      '    )',
+      ')',
       `start "" "${currentExe}"`,
       `rmdir /S /Q "${tmpDir}"`,
       '',
     ].join('\r\n');
 
     fs.writeFileSync(updaterBat, batContent, 'utf-8');
-    sendStatus({ phase: 'installing', message: 'Applying update and restarting...', progress: 100 });
-    log(`Applying portable exe swap: ${newExe} -> ${currentExe}`);
+    sendStatus({ phase: 'installing', message: 'Swapping executable and restarting...', progress: 100 });
+    log(`Applying portable exe swap: ${newExe} -> ${currentExe} (preserving ${DATA_DIR})`);
 
     const updater = spawn('cmd.exe', ['/c', updaterBat], {
       detached: true,
@@ -495,7 +520,7 @@ function registerIpcHandlers(mainWindow) {
 function createMainWindow() {
   ensureDataDirs();
   loadConfig();
-  log(`Starting ${APP_NAME} ${APP_VERSION} (packaged=${app.isPackaged})`);
+  log(`Starting ${APP_NAME} ${getAppVersionTag()} (packaged=${app.isPackaged})`);
 
   const iconPath = path.join(__dirname, '..', 'build', 'icon.ico');
   const preloadPath = path.join(__dirname, 'preload.cjs');

@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -26,6 +28,23 @@ jobs:
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+
+      - name: Resolve single source-of-truth version
+        shell: pwsh
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v?(\d+\.\d+\.\d+.*)$') {
+            $ver = $Matches[1]
+            if ($pkg.version -ne $ver) {
+              Write-Host "Syncing package.json version $($pkg.version) -> $ver from tag $env:GITHUB_REF_NAME"
+              $pkg.version = $ver
+              $pkg | ConvertTo-Json -Depth 20 | Set-Content package.json -Encoding utf8
+            }
+          } else {
+            $ver = $pkg.version
+          }
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using APP_VERSION=$ver"
 
       - name: Ensure Windows app icon exists
         shell: bash
@@ -57,9 +76,9 @@ jobs:
             if (-not $found) {
               throw "Inno Setup compiler (ISCC.exe) could not be found."
             }
-            & $found installer.iss
+            & $found "/DMyAppVersion=$env:APP_VERSION" installer.iss
           } else {
-            & $iscc.Source installer.iss
+            & $iscc.Source "/DMyAppVersion=$env:APP_VERSION" installer.iss
           }
 
       - name: Upload Windows installer and portable EXE artifacts

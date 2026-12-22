@@ -1,6 +1,7 @@
 export interface DesktopAppInfo {
   name: string;
   version: string;
+  rawVersion?: string;
   dataDir: string;
   backupsDir: string;
   configFile: string;
@@ -70,9 +71,9 @@ declare global {
   interface Window {
     saveBridgeDesktop?: SaveBridgeDesktopAPI;
   }
+  const __APP_VERSION__: string;
 }
 
 export const GITHUB_REPO = 'Prongol-US/Save-Bridge-VI';
-export const CURRENT_APP_VERSION = 'v1.0.0';
 export const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;

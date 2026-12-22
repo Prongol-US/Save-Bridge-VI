@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import JSZip from 'jszip';
 import {
   AlertTriangle,
   ArrowRight,
@@ -29,6 +30,7 @@ import type {
   SaveSlotMapping,
   WorkspaceTab,
 } from './types/save';
+import type { PortFolderInspection, PortProfile } from './types/desktop';
 import { Header } from './components/Header';
 import { DropZones } from './components/DropZones';
 import { SlotMappingTable } from './components/SlotMappingTable';
@@ -40,6 +42,7 @@ import { ReverseInspectorPanel } from './components/ReverseInspectorPanel';
 import { ReverseOutputTreeView } from './components/ReverseOutputTreeView';
 import { GuideView } from './components/GuideView';
 import { DesktopUpdateModal } from './components/DesktopUpdateModal';
+import { PortDestinationsPanel } from './components/PortDestinationsPanel';
 import {
   getCandidateFileById,
   getSelectedReferenceVersion,
@@ -51,6 +54,7 @@ import { analyzeManifest } from './lib/manifest';
 import {
   buildOutputTree,
   buildValidationIssues,
+  collectPortOutputEntries,
   exportAsZip,
   writeDirectlyToFolder,
 } from './lib/exporter';
@@ -63,7 +67,7 @@ import {
   parseReferenceGarageFolder,
   writeReverseDirectlyToFolder,
 } from './lib/reverse';
-import { formatBytes, inspectFileDigest } from './lib/format';
+import { formatBytes, inspectFileDigest, normalizePath } from './lib/format';
 import { supportsDirectoryPicker } from './lib/fileIngress';
 
 const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
@@ -118,6 +122,22 @@ export default function App() {
   const [exportStatus, setExportStatus] = useState<ExportStatus>({ state: 'idle' });
   const [showAllIssues, setShowAllIssues] = useState(false);
   const [updatesModalOpen, setUpdatesModalOpen] = useState(false);
+
+  // === Named PC Port Save Folders state ===
+  const isDesktop = typeof window !== 'undefined' && Boolean(window.saveBridgeDesktop);
+  const [portProfiles, setPortProfiles] = useState<PortProfile[]>([]);
+  const [activePortProfileId, setActivePortProfileId] = useState<string | null>(null);
+  const [portFolderInspection, setPortFolderInspection] = useState<PortFolderInspection | null>(null);
+  const [isScanningPortFolder, setIsScanningPortFolder] = useState(false);
+  const [autoRefStatus, setAutoRefStatus] = useState<{
+    loaded: boolean;
+    label: string | null;
+    note: string | null;
+  }>({ loaded: false, label: null, note: null });
+  const refLoadedFromProfileIdRef = useRef<string | null>(null);
+  const scanSeqRef = useRef(0);
+  const slotsRef = useRef<SaveSlotMapping[]>([]);
+  slotsRef.current = slots;
 
   const enrichSlots = useCallback(
     async (
@@ -199,6 +219,51 @@ export default function App() {
     []
   );
 
+  const applyReferenceFiles = useCallback(
+    async (nextRefFiles: IngestedFile[]) => {
+      setRefFiles(nextRefFiles);
+      const parsedRef = parseReferenceFolder(nextRefFiles);
+      setRefSlots(parsedRef.slots);
+      setRefRootFolder(parsedRef.rootFolderName);
+
+      if (parsedRef.rootFolderName) {
+        setExportOptions((prev) => ({
+          ...prev,
+          rootFolderName: parsedRef.rootFolderName ?? prev.rootFolderName,
+          includeRootFolder: Boolean(parsedRef.rootFolderName),
+        }));
+      }
+
+      const currentSlots = slotsRef.current;
+      if (currentSlots.length > 0) {
+        const rematched = currentSlots.map((slot) => {
+          const matched = matchReferenceSlot(slot.baseName, parsedRef.slots);
+          if (!matched) {
+            return {
+              ...slot,
+              matchedReferenceKey: null,
+              manifestMode: 'generate' as ManifestMode,
+            };
+          }
+          return {
+            ...slot,
+            matchedReferenceKey: matched.folderName,
+            targetFolderName: matched.folderName,
+            targetVersion: matched.selectedVersion,
+            manifestMode: matched.versionContents[matched.selectedVersion]?.manifestFile
+              ? ('preserve' as ManifestMode)
+              : ('generate' as ManifestMode),
+          };
+        });
+        const enriched = await enrichSlots(rematched, parsedRef.slots);
+        setSlots(enriched);
+      }
+
+      return parsedRef;
+    },
+    [enrichSlots]
+  );
+
   // === Forward Mode Handlers (unchanged behavior) ===
   const handleReferenceFilesAdded = useCallback(
     async (files: IngestedFile[], mode: 'replace' | 'append') => {
@@ -207,49 +272,16 @@ export default function App() {
       setExportStatus({ state: 'idle' });
       try {
         const nextRefFiles = mode === 'append' ? mergeFilesByPath(refFiles, files) : files;
-        setRefFiles(nextRefFiles);
-        const parsedRef = parseReferenceFolder(nextRefFiles);
-        setRefSlots(parsedRef.slots);
-        setRefRootFolder(parsedRef.rootFolderName);
-
-        if (parsedRef.rootFolderName) {
-          setExportOptions((prev) => ({
-            ...prev,
-            rootFolderName: parsedRef.rootFolderName ?? prev.rootFolderName,
-            includeRootFolder: prev.includeRootFolder || Boolean(parsedRef.rootFolderName),
-          }));
-        }
-
-        if (slots.length > 0) {
-          const rematched = slots.map((slot) => {
-            const matched = matchReferenceSlot(slot.baseName, parsedRef.slots);
-            if (!matched) {
-              return {
-                ...slot,
-                matchedReferenceKey: null,
-                manifestMode: 'generate' as ManifestMode,
-              };
-            }
-            return {
-              ...slot,
-              matchedReferenceKey: matched.folderName,
-              targetFolderName: matched.folderName,
-              targetVersion: matched.selectedVersion,
-              manifestMode: matched.versionContents[matched.selectedVersion]?.manifestFile
-                ? ('preserve' as ManifestMode)
-                : ('generate' as ManifestMode),
-            };
-          });
-          const enriched = await enrichSlots(rematched, parsedRef.slots);
-          setSlots(enriched);
-        }
+        refLoadedFromProfileIdRef.current = null;
+        setAutoRefStatus({ loaded: false, label: null, note: null });
+        await applyReferenceFiles(nextRefFiles);
       } catch (err) {
         setProcessError(err instanceof Error ? err.message : 'Unable to parse reference folder.');
       } finally {
         setIsProcessing(false);
       }
     },
-    [refFiles, slots, enrichSlots]
+    [refFiles, applyReferenceFiles]
   );
 
   const handleSourceFilesAdded = useCallback(
@@ -289,6 +321,8 @@ export default function App() {
   }, []);
 
   const handleClearReference = useCallback(async () => {
+    refLoadedFromProfileIdRef.current = null;
+    setAutoRefStatus({ loaded: false, label: null, note: null });
     setRefFiles([]);
     setRefSlots({});
     setRefRootFolder(null);
@@ -298,10 +332,11 @@ export default function App() {
       rootFolderName: '',
     }));
     setExportStatus({ state: 'idle' });
-    if (slots.length > 0) {
+    const currentSlots = slotsRef.current;
+    if (currentSlots.length > 0) {
       setIsProcessing(true);
       try {
-        const detached = slots.map((s) => ({
+        const detached = currentSlots.map((s) => ({
           ...s,
           matchedReferenceKey: null,
           manifestMode: 'generate' as ManifestMode,
@@ -312,7 +347,252 @@ export default function App() {
         setIsProcessing(false);
       }
     }
-  }, [slots, enrichSlots]);
+  }, [enrichSlots]);
+
+  // === Named PC Port Save Folder handlers ===
+  const scanAndLoadProfileReference = useCallback(
+    async (profile: PortProfile | null, preScanned?: PortFolderInspection | null) => {
+      const desktop = window.saveBridgeDesktop;
+      const seq = ++scanSeqRef.current;
+
+      if (!desktop || !profile) {
+        setPortFolderInspection(null);
+        setAutoRefStatus({ loaded: false, label: null, note: null });
+        if (refLoadedFromProfileIdRef.current) {
+          await handleClearReference();
+        }
+        return;
+      }
+
+      setIsScanningPortFolder(true);
+      setAutoRefStatus({ loaded: false, label: null, note: null });
+
+      try {
+        const inspection =
+          preScanned ?? (await desktop.inspectPortFolder({ folderPath: profile.folderPath }));
+        if (seq !== scanSeqRef.current) return;
+        setPortFolderInspection(inspection);
+
+        if (!inspection.exists || !inspection.recommendedReference) {
+          if (
+            refLoadedFromProfileIdRef.current &&
+            refLoadedFromProfileIdRef.current !== profile.id
+          ) {
+            await handleClearReference();
+          } else if (refLoadedFromProfileIdRef.current === profile.id) {
+            await handleClearReference();
+          }
+          setAutoRefStatus({ loaded: false, label: null, note: null });
+          return;
+        }
+
+        const rec = inspection.recommendedReference;
+        const readRes = await desktop.readPortFolderFiles({ folderPath: profile.folderPath });
+        if (seq !== scanSeqRef.current) return;
+
+        if (!readRes.ok) {
+          setAutoRefStatus({
+            loaded: false,
+            label: rec.name,
+            note: readRes.error || 'Could not auto-load reference files.',
+          });
+          return;
+        }
+
+        if (readRes.mode === 'container' && readRes.files.length > 0) {
+          const ingested: IngestedFile[] = readRes.files.map((item) => {
+            const copy = new Uint8Array(item.data.byteLength);
+            copy.set(item.data);
+            const file = new File([copy.buffer], item.name, {
+              lastModified: item.modifiedMs || Date.now(),
+            });
+            return {
+              path: normalizePath(item.relativePath),
+              name: item.name,
+              file,
+              size: file.size,
+            };
+          });
+          await applyReferenceFiles(ingested);
+          if (seq !== scanSeqRef.current) return;
+          refLoadedFromProfileIdRef.current = profile.id;
+          setAutoRefStatus({ loaded: true, label: rec.name, note: null });
+          return;
+        }
+
+        if (readRes.mode === 'archive' && readRes.archiveData) {
+          try {
+            const zip = await JSZip.loadAsync(readRes.archiveData);
+            const extracted: IngestedFile[] = [];
+            const entries = Object.values(zip.files);
+            for (const zEntry of entries) {
+              if (zEntry.dir) continue;
+              if (zEntry.name.toLowerCase().includes('__macosx/')) continue;
+              const bytes = await zEntry.async('uint8array');
+              const parts = normalizePath(zEntry.name).split('/').filter(Boolean);
+              const leafName = parts[parts.length - 1] || zEntry.name;
+              const copy = new Uint8Array(bytes.byteLength);
+              copy.set(bytes);
+              const file = new File([copy.buffer], leafName, {
+                lastModified: zEntry.date ? zEntry.date.getTime() : Date.now(),
+              });
+              extracted.push({
+                path: normalizePath(zEntry.name),
+                name: leafName,
+                file,
+                size: file.size,
+              });
+            }
+            const parsedPreview = parseReferenceFolder(extracted);
+            if (seq !== scanSeqRef.current) return;
+            if (Object.keys(parsedPreview.slots).length > 0) {
+              await applyReferenceFiles(extracted);
+              refLoadedFromProfileIdRef.current = profile.id;
+              setAutoRefStatus({ loaded: true, label: rec.name, note: null });
+            } else {
+              if (refLoadedFromProfileIdRef.current) {
+                await handleClearReference();
+              }
+              setAutoRefStatus({
+                loaded: false,
+                label: rec.name,
+                note: 'Archive has no Name~hash/v# folders — select a reference manually if needed.',
+              });
+            }
+          } catch {
+            if (seq !== scanSeqRef.current) return;
+            setAutoRefStatus({
+              loaded: false,
+              label: rec.name,
+              note: 'Unable to read archive contents — select a reference manually.',
+            });
+          }
+          return;
+        }
+
+        // Standalone save file detected (not a Name~hash/v# container or ZIP)
+        if (refLoadedFromProfileIdRef.current) {
+          await handleClearReference();
+        }
+        setAutoRefStatus({
+          loaded: false,
+          label: rec.name,
+          note: 'Standalone save detected — select a container folder manually if ~hash mapping is needed.',
+        });
+      } catch (err) {
+        if (seq !== scanSeqRef.current) return;
+        setAutoRefStatus({
+          loaded: false,
+          label: null,
+          note: err instanceof Error ? err.message : 'Folder scan failed.',
+        });
+      } finally {
+        if (seq === scanSeqRef.current) {
+          setIsScanningPortFolder(false);
+        }
+      }
+    },
+    [applyReferenceFiles, handleClearReference]
+  );
+
+  // Load saved port profiles once on desktop startup
+  useEffect(() => {
+    const desktop = window.saveBridgeDesktop;
+    if (!desktop) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await desktop.getPortProfiles();
+        if (cancelled) return;
+        setPortProfiles(res.profiles);
+        setActivePortProfileId(res.activeProfileId);
+        const active = res.profiles.find((p) => p.id === res.activeProfileId) ?? null;
+        if (active) {
+          void scanAndLoadProfileReference(active);
+        }
+      } catch {
+        // Keep app usable even if profile loading fails
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [scanAndLoadProfileReference]);
+
+  const handleSelectPortProfile = useCallback(
+    async (profileId: string) => {
+      const desktop = window.saveBridgeDesktop;
+      if (!desktop || !profileId) return;
+      try {
+        const res = await desktop.setActivePortProfile({ id: profileId });
+        setPortProfiles(res.profiles);
+        setActivePortProfileId(res.activeProfileId);
+        const selected = res.profiles.find((p) => p.id === res.activeProfileId) ?? null;
+        await scanAndLoadProfileReference(selected, res.inspection);
+      } catch (err) {
+        setProcessError(err instanceof Error ? err.message : 'Unable to switch port profile.');
+      }
+    },
+    [scanAndLoadProfileReference]
+  );
+
+  const handleAddPortProfile = useCallback(
+    async (name: string, folderPath: string) => {
+      const desktop = window.saveBridgeDesktop;
+      if (!desktop) throw new Error('Port profiles require the Windows desktop app.');
+      const res = await desktop.addPortProfile({ name, folderPath });
+      setPortProfiles(res.profiles);
+      if (res.activeProfileId === res.profile.id) {
+        setActivePortProfileId(res.profile.id);
+        await scanAndLoadProfileReference(res.profile, res.inspection);
+      } else {
+        await handleSelectPortProfile(res.profile.id);
+      }
+    },
+    [scanAndLoadProfileReference, handleSelectPortProfile]
+  );
+
+  const handleRenamePortProfile = useCallback(async (id: string, name: string) => {
+    const desktop = window.saveBridgeDesktop;
+    if (!desktop) return;
+    const res = await desktop.renamePortProfile({ id, name });
+    setPortProfiles(res.profiles);
+    setActivePortProfileId(res.activeProfileId);
+  }, []);
+
+  const handleRemovePortProfile = useCallback(
+    async (id: string) => {
+      const desktop = window.saveBridgeDesktop;
+      if (!desktop) return;
+      const res = await desktop.removePortProfile({ id });
+      setPortProfiles(res.profiles);
+      setActivePortProfileId(res.activeProfileId);
+      const nextActive = res.profiles.find((p) => p.id === res.activeProfileId) ?? null;
+      await scanAndLoadProfileReference(nextActive);
+    },
+    [scanAndLoadProfileReference]
+  );
+
+  const handleRescanActivePortProfile = useCallback(() => {
+    const active = portProfiles.find((p) => p.id === activePortProfileId) ?? null;
+    if (active) {
+      void scanAndLoadProfileReference(active);
+    }
+  }, [portProfiles, activePortProfileId, scanAndLoadProfileReference]);
+
+  const handleOpenPortFolder = useCallback((folderPath: string) => {
+    const desktop = window.saveBridgeDesktop;
+    if (!desktop) return;
+    void desktop.openPortFolder({ folderPath });
+  }, []);
+
+  const handleBrowsePortFolder = useCallback(async () => {
+    const desktop = window.saveBridgeDesktop;
+    if (!desktop) {
+      throw new Error('Folder picker requires the Windows desktop app.');
+    }
+    return desktop.browsePortFolder();
+  }, []);
 
   // === Reverse Mode Handlers ===
   const handlePortFilesAdded = useCallback(
@@ -800,6 +1080,89 @@ export default function App() {
     exportOptions,
   ]);
 
+  const activePortProfile = useMemo(
+    () => portProfiles.find((p) => p.id === activePortProfileId) ?? null,
+    [portProfiles, activePortProfileId]
+  );
+
+  const handlePortToActiveProfile = useCallback(async () => {
+    const desktop = window.saveBridgeDesktop;
+    if (!desktop || !activePortProfile || includedSlots.length === 0) return;
+
+    setExportStatus({
+      state: 'working',
+      message: `Preparing save files for "${activePortProfile.name}"...`,
+      progress: 5,
+    });
+
+    try {
+      // Avoid double-nesting when the saved profile folder IS already the root container folder
+      const folderBase = activePortProfile.folderPath
+        .replace(/[\\/]+$/, '')
+        .split(/[\\/]/)
+        .pop()
+        ?.toLowerCase();
+      const effectiveOptions: ExportOptions =
+        exportOptions.includeRootFolder &&
+        exportOptions.rootFolderName.trim() &&
+        folderBase &&
+        exportOptions.rootFolderName.trim().toLowerCase() === folderBase
+          ? { ...exportOptions, includeRootFolder: false }
+          : exportOptions;
+
+      const { entries } = await collectPortOutputEntries(
+        slots,
+        refSlots,
+        effectiveOptions,
+        (message, progress) => {
+          setExportStatus({ state: 'working', message, progress });
+        }
+      );
+
+      setExportStatus({
+        state: 'working',
+        message: `Backing up existing save and writing to "${activePortProfile.name}"...`,
+        progress: 75,
+      });
+
+      const referenceLabel =
+        portFolderInspection?.recommendedReference?.name || refRootFolder || 'none';
+
+      const result = await desktop.exportToPortProfile({
+        profileId: activePortProfile.id,
+        entries,
+        referenceLabel,
+      });
+
+      setPortProfiles(result.profiles);
+      setExportStatus({
+        state: 'success',
+        method: 'directory',
+        summary: `Ported ${result.fileCount} files (${formatBytes(result.totalBytes)}) to "${result.profile.name}" (${result.profile.folderPath}).${
+          result.backupName
+            ? ` Pre-port backup saved to %LOCALAPPDATA%\\SaveBridgeVI\\backups\\${result.backupName}.`
+            : ' Folder was empty (no pre-port backup needed).'
+        }`,
+        fileCount: result.fileCount,
+        totalBytes: result.totalBytes,
+        targetName: result.profile.name,
+      });
+
+      // Refresh inspection so the auto-detected reference badge reflects the newly written save
+      const updatedInspection = await desktop.inspectPortFolder({
+        folderPath: result.profile.folderPath,
+      });
+      setPortFolderInspection(updatedInspection);
+    } catch (err) {
+      setExportStatus({
+        state: 'error',
+        method: 'directory',
+        message: err instanceof Error ? err.message : 'Failed to write to port profile folder.',
+        suggestZipFallback: true,
+      });
+    }
+  }, [activePortProfile, includedSlots.length, exportOptions, slots, refSlots, portFolderInspection, refRootFolder]);
+
   // Keep selected slot IDs valid
   useEffect(() => {
     if (slots.length === 0 && selectedSlotId !== null) {
@@ -1036,6 +1399,25 @@ export default function App() {
         {/* Active View Content */}
         {activeTab === 'mapping' && !isReverse && (
           <div className="space-y-6">
+            <PortDestinationsPanel
+              isDesktop={isDesktop}
+              profiles={portProfiles}
+              activeProfileId={activePortProfileId}
+              inspection={portFolderInspection}
+              isScanning={isScanningPortFolder}
+              autoRefStatus={autoRefStatus}
+              includedSlotCount={includedSlots.length}
+              isExporting={exportStatus.state === 'working'}
+              onSelectProfile={(id) => void handleSelectPortProfile(id)}
+              onAddProfile={handleAddPortProfile}
+              onRenameProfile={handleRenamePortProfile}
+              onRemoveProfile={handleRemovePortProfile}
+              onRescan={handleRescanActivePortProfile}
+              onOpenFolder={handleOpenPortFolder}
+              onBrowseFolder={handleBrowsePortFolder}
+              onPortToActiveProfile={() => void handlePortToActiveProfile()}
+            />
+
             <DropZones
               sourceFilesCount={sourceFiles.length}
               sourceTotalBytes={sourceTotalBytes}
@@ -1323,6 +1705,16 @@ export default function App() {
             errorCount={errorCount}
             onExportZip={() => void handleExportZip()}
             onWriteDirect={() => void handleWriteDirect()}
+            activeProfileName={
+              isDesktop && activePortProfile && portFolderInspection?.exists
+                ? activePortProfile.name
+                : null
+            }
+            onPortToActiveProfile={
+              isDesktop && activePortProfile && portFolderInspection?.exists
+                ? () => void handlePortToActiveProfile()
+                : undefined
+            }
             isExporting={exportStatus.state === 'working'}
           />
         )}

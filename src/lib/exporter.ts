@@ -605,3 +605,50 @@ export async function writeDirectlyToFolder(
   onProgress?.('Folder write complete', 100);
   return { fileCount, totalBytes, targetName: rootHandle.name };
 }
+
+export async function collectPortOutputEntries(
+  slots: SaveSlotMapping[],
+  refSlots: Record<string, ReferenceSlot>,
+  options: ExportOptions,
+  onProgress?: (message: string, progress: number) => void
+): Promise<{
+  entries: Array<{ relativePath: string; kind: 'file' | 'empty-dir'; data?: Uint8Array }>;
+  fileCount: number;
+  totalBytes: number;
+}> {
+  const included = slots.filter((s) => s.included);
+  if (included.length === 0) {
+    throw new Error('Select at least one save slot to export.');
+  }
+
+  const collected: Array<{ relativePath: string; kind: 'file' | 'empty-dir'; data?: Uint8Array }> = [];
+  let fileCount = 0;
+  let totalBytes = 0;
+
+  for (let i = 0; i < included.length; i++) {
+    const slot = included[i];
+    onProgress?.(
+      `Preparing ${slot.targetFolderName}/${slot.targetVersion}...`,
+      Math.round((i / included.length) * 60)
+    );
+    const entries = await resolveSlotOutputEntries(slot, refSlots, options);
+    for (const entry of entries) {
+      if (entry.kind === 'empty-dir') {
+        collected.push({ relativePath: entry.relativePath, kind: 'empty-dir' });
+        continue;
+      }
+      if (entry.data instanceof Blob) {
+        const bytes = new Uint8Array(await entry.data.arrayBuffer());
+        collected.push({ relativePath: entry.relativePath, kind: 'file', data: bytes });
+        fileCount += 1;
+        totalBytes += bytes.byteLength;
+      } else if (entry.data instanceof Uint8Array) {
+        collected.push({ relativePath: entry.relativePath, kind: 'file', data: entry.data });
+        fileCount += 1;
+        totalBytes += entry.data.byteLength;
+      }
+    }
+  }
+
+  return { entries: collected, fileCount, totalBytes };
+}

@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
@@ -52,26 +53,81 @@ function log(message) {
   }
 }
 
+function normalizePortProfiles(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : null;
+    const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : null;
+    const folderPath =
+      typeof item.folderPath === 'string' && item.folderPath.trim() ? item.folderPath.trim() : null;
+    if (!id || !name || !folderPath || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name,
+      folderPath,
+      createdAt:
+        typeof item.createdAt === 'string' && item.createdAt.trim()
+          ? item.createdAt
+          : new Date().toISOString(),
+      lastUsedAt:
+        typeof item.lastUsedAt === 'string' && item.lastUsedAt.trim() ? item.lastUsedAt : null,
+    });
+  }
+  return out;
+}
+
 function loadConfig() {
   ensureDataDirs();
   if (fs.existsSync(CONFIG_FILE)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
+      const portProfiles = normalizePortProfiles(parsed.portProfiles);
+      const rawActive =
+        typeof parsed.activePortProfileId === 'string' && parsed.activePortProfileId.trim()
+          ? parsed.activePortProfileId.trim()
+          : null;
+      const activePortProfileId =
+        rawActive && portProfiles.some((p) => p.id === rawActive) ? rawActive : null;
       return {
         last_backup: typeof parsed.last_backup === 'string' ? parsed.last_backup : null,
         auto_backup: typeof parsed.auto_backup === 'boolean' ? parsed.auto_backup : true,
+        portProfiles,
+        activePortProfileId,
       };
     } catch {
       // Fall through to recreate default
     }
   }
-  const defaults = { last_backup: null, auto_backup: true };
+  const defaults = {
+    last_backup: null,
+    auto_backup: true,
+    portProfiles: [],
+    activePortProfileId: null,
+  };
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(defaults, null, 2), 'utf-8');
   return defaults;
 }
 
 function saveConfig(patch) {
   const current = loadConfig();
+  const nextProfiles =
+    patch && 'portProfiles' in patch
+      ? normalizePortProfiles(patch.portProfiles)
+      : current.portProfiles;
+  const candidateActive =
+    patch && 'activePortProfileId' in patch
+      ? typeof patch.activePortProfileId === 'string' && patch.activePortProfileId.trim()
+        ? patch.activePortProfileId.trim()
+        : null
+      : current.activePortProfileId;
+  const nextActive =
+    candidateActive && nextProfiles.some((p) => p.id === candidateActive)
+      ? candidateActive
+      : null;
   const next = {
     last_backup:
       patch && 'last_backup' in patch
@@ -83,6 +139,8 @@ function saveConfig(patch) {
       patch && typeof patch.auto_backup === 'boolean'
         ? patch.auto_backup
         : current.auto_backup,
+    portProfiles: nextProfiles,
+    activePortProfileId: nextActive,
   };
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2), 'utf-8');
   return next;
@@ -295,6 +353,472 @@ function saveBackupZip(label, rawBytes) {
   return { fileName, path: destPath, size: buffer.length, config: nextConfig };
 }
 
+const IGNORED_SCAN_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '$recycle.bin',
+  'system volume information',
+  '__macosx',
+]);
+
+const SAVE_FILE_EXTENSIONS = new Set([
+  '.sav',
+  '.save',
+  '.zip',
+  '.bin',
+  '.dat',
+  '.bak',
+  '.slot',
+]);
+
+const CONTAINER_CORE_NAMES = new Set(['0', '1', 'manifest', 'blobs']);
+
+function toPosix(p) {
+  return p.split(path.sep).join('/');
+}
+
+function parseVersionNum(seg) {
+  const m = /^v(\d+)$/i.exec(String(seg || '').trim());
+  return m ? Number.parseInt(m[1], 10) : null;
+}
+
+function isGuidLike(seg) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(seg || ''));
+}
+
+function formatBackupTimestamp() {
+  return new Date()
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace('T', '_')
+    .slice(0, 15);
+}
+
+function validateDirectoryPath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    return { ok: false, resolved: '', error: 'Folder path is required.' };
+  }
+  const resolved = path.resolve(rawPath.trim());
+  try {
+    const stat = fs.statSync(resolved);
+    if (!stat.isDirectory()) {
+      return { ok: false, resolved, error: 'Selected path is not a folder.' };
+    }
+    return { ok: true, resolved, error: null };
+  } catch {
+    return { ok: false, resolved, error: 'Folder does not exist or cannot be accessed.' };
+  }
+}
+
+function sanitizeRelativeTargetPath(rootDir, relativePath) {
+  if (typeof relativePath !== 'string' || !relativePath.trim() || relativePath.includes('\0')) {
+    throw new Error(`Invalid output path: ${String(relativePath)}`);
+  }
+  const normalized = relativePath.replace(/\\/g, '/').trim();
+  if (
+    normalized.startsWith('/') ||
+    /^[a-zA-Z]:/.test(normalized) ||
+    normalized.split('/').some((seg) => seg === '..' || seg === '')
+  ) {
+    throw new Error(`Refused unsafe output path: ${relativePath}`);
+  }
+  const baseResolved = path.resolve(rootDir);
+  const fullResolved = path.resolve(baseResolved, ...normalized.split('/'));
+  if (!fullResolved.startsWith(baseResolved + path.sep)) {
+    throw new Error(`Refused path outside target folder: ${relativePath}`);
+  }
+  return fullResolved;
+}
+
+function scanDirectoryRecursive(rootDir, maxDepth = 5, maxFiles = 4000) {
+  const files = [];
+  let truncated = false;
+
+  function walk(currentDir, depth) {
+    if (depth > maxDepth || files.length >= maxFiles) {
+      if (files.length >= maxFiles) truncated = true;
+      return;
+    }
+    let entries;
+    try {
+      entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (files.length >= maxFiles) {
+        truncated = true;
+        return;
+      }
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        if (IGNORED_SCAN_DIRS.has(entry.name.toLowerCase())) continue;
+        walk(fullPath, depth + 1);
+      } else if (entry.isFile()) {
+        try {
+          const stat = fs.statSync(fullPath);
+          const relativePath = toPosix(path.relative(rootDir, fullPath));
+          files.push({
+            fullPath,
+            relativePath,
+            name: entry.name,
+            size: stat.size,
+            modifiedMs: stat.mtimeMs,
+          });
+        } catch {
+          // Skip unreadable files
+        }
+      }
+    }
+  }
+
+  walk(rootDir, 0);
+  return { files, truncated };
+}
+
+function inspectPortFolder(rawFolderPath) {
+  const check = validateDirectoryPath(rawFolderPath);
+  if (!check.ok) {
+    return {
+      exists: false,
+      folderPath: check.resolved || String(rawFolderPath || '').trim(),
+      foundSaves: [],
+      recommendedReference: null,
+      containerRootName: null,
+      containerSlotCount: 0,
+      containerFileCount: 0,
+      hasExistingFiles: false,
+      error: check.error,
+    };
+  }
+
+  const rootDir = check.resolved;
+  const { files } = scanDirectoryRecursive(rootDir, 5, 4000);
+  const containerMap = new Map();
+  const containerFilePaths = new Set();
+
+  for (const f of files) {
+    const parts = f.relativePath.split('/').filter(Boolean);
+    if (parts.length < 2) continue;
+
+    // Locate version directory segment like v12, v3, etc.
+    let versionIdx = -1;
+    for (let i = parts.length - 2; i >= 1; i--) {
+      if (parseVersionNum(parts[i]) !== null) {
+        versionIdx = i;
+        break;
+      }
+    }
+    if (versionIdx === -1) continue;
+
+    const firstInside = parts[versionIdx + 1].toLowerCase();
+    const looksLikeContainerFile =
+      CONTAINER_CORE_NAMES.has(firstInside) || parts[versionIdx - 1].includes('~');
+    if (!looksLikeContainerFile) continue;
+
+    const versionName = parts[versionIdx];
+    const slotFolderName = parts[versionIdx - 1];
+    const parentPrefix = versionIdx >= 2 ? parts.slice(0, versionIdx - 1).join('/') : '';
+    const slotKey = `${parentPrefix}|${slotFolderName}|${versionName}`;
+
+    containerFilePaths.add(f.relativePath);
+
+    if (!containerMap.has(slotKey)) {
+      containerMap.set(slotKey, {
+        slotFolderName,
+        versionName,
+        versionNum: parseVersionNum(versionName) ?? 0,
+        parentPrefix,
+        relativePath: parts.slice(0, versionIdx + 1).join('/'),
+        fullPath: path.join(rootDir, ...parts.slice(0, versionIdx + 1)),
+        size: 0,
+        modifiedMs: 0,
+        fileCount: 0,
+        hasCoreFile: false,
+      });
+    }
+    const slot = containerMap.get(slotKey);
+    slot.size += f.size;
+    slot.fileCount += 1;
+    if (f.modifiedMs > slot.modifiedMs) slot.modifiedMs = f.modifiedMs;
+    if (firstInside === '0' || firstInside === '1' || firstInside === 'manifest') {
+      slot.hasCoreFile = true;
+    }
+  }
+
+  // Keep highest version per (parentPrefix, slotFolderName)
+  const latestBySlot = new Map();
+  for (const slot of containerMap.values()) {
+    if (!slot.hasCoreFile) continue;
+    const dedupeKey = `${slot.parentPrefix}|${slot.slotFolderName}`;
+    const prev = latestBySlot.get(dedupeKey);
+    if (!prev || slot.versionNum > prev.versionNum) {
+      latestBySlot.set(dedupeKey, slot);
+    }
+  }
+
+  const containerSlots = Array.from(latestBySlot.values()).sort(
+    (a, b) => b.modifiedMs - a.modifiedMs
+  );
+
+  let containerRootName = null;
+  if (containerSlots.length > 0) {
+    const uniquePrefixes = Array.from(
+      new Set(containerSlots.map((s) => s.parentPrefix).filter(Boolean))
+    );
+    if (uniquePrefixes.length === 1) {
+      containerRootName = uniquePrefixes[0].split('/').pop() || uniquePrefixes[0];
+    } else {
+      const guidPrefix = uniquePrefixes.find((p) =>
+        p.split('/').some((seg) => isGuidLike(seg))
+      );
+      containerRootName = guidPrefix ? guidPrefix.split('/').pop() || guidPrefix : path.basename(rootDir);
+    }
+  }
+
+  const foundSaves = [];
+
+  for (const slot of containerSlots) {
+    foundSaves.push({
+      id: `container:${slot.relativePath}`,
+      name: `${slot.slotFolderName}/${slot.versionName}`,
+      relativePath: slot.relativePath,
+      fullPath: slot.fullPath,
+      kind: 'container',
+      size: slot.size,
+      modifiedAt: new Date(slot.modifiedMs).toISOString(),
+      modifiedMs: slot.modifiedMs,
+      version: slot.versionName,
+      fileCount: slot.fileCount,
+      slotCount: containerSlots.length,
+    });
+  }
+
+  for (const f of files) {
+    if (containerFilePaths.has(f.relativePath)) continue;
+    const ext = path.extname(f.name).toLowerCase();
+    const baseLower = f.name.toLowerCase();
+    if (baseLower === 'desktop.ini' || baseLower === 'thumbs.db') continue;
+    if (!SAVE_FILE_EXTENSIONS.has(ext)) continue;
+    foundSaves.push({
+      id: `file:${f.relativePath}`,
+      name: f.name,
+      relativePath: f.relativePath,
+      fullPath: f.fullPath,
+      kind: ext === '.zip' ? 'archive' : 'file',
+      size: f.size,
+      modifiedAt: new Date(f.modifiedMs).toISOString(),
+      modifiedMs: f.modifiedMs,
+    });
+  }
+
+  foundSaves.sort((a, b) => b.modifiedMs - a.modifiedMs);
+
+  const recommendedReference =
+    foundSaves.find((s) => s.kind === 'container') || foundSaves[0] || null;
+
+  return {
+    exists: true,
+    folderPath: rootDir,
+    foundSaves,
+    recommendedReference,
+    containerRootName,
+    containerSlotCount: containerSlots.length,
+    containerFileCount: containerFilePaths.size,
+    hasExistingFiles: files.length > 0,
+    error: null,
+  };
+}
+
+function readPortFolderFiles(rawFolderPath, maxTotalBytes = 200 * 1024 * 1024) {
+  const inspection = inspectPortFolder(rawFolderPath);
+  if (!inspection.exists) {
+    return {
+      ok: false,
+      mode: 'none',
+      rootName: null,
+      files: [],
+      archiveName: null,
+      archiveData: null,
+      error: inspection.error || 'Folder does not exist.',
+    };
+  }
+
+  const rootDir = inspection.folderPath;
+  const folderBase = path.basename(rootDir);
+
+  if (inspection.containerSlotCount > 0) {
+    const { files } = scanDirectoryRecursive(rootDir, 5, 4000);
+    const collected = [];
+    let totalBytes = 0;
+
+    for (const f of files) {
+      const parts = f.relativePath.split('/').filter(Boolean);
+      if (parts.length < 2) continue;
+      let versionIdx = -1;
+      for (let i = parts.length - 2; i >= 1; i--) {
+        if (parseVersionNum(parts[i]) !== null) {
+          versionIdx = i;
+          break;
+        }
+      }
+      if (versionIdx === -1) continue;
+      const firstInside = parts[versionIdx + 1].toLowerCase();
+      const looksLikeContainerFile =
+        CONTAINER_CORE_NAMES.has(firstInside) || parts[versionIdx - 1].includes('~');
+      if (!looksLikeContainerFile) continue;
+
+      if (totalBytes + f.size > maxTotalBytes) {
+        return {
+          ok: false,
+          mode: 'container',
+          rootName: inspection.containerRootName,
+          files: [],
+          archiveName: null,
+          archiveData: null,
+          error: 'Port folder exceeds the 200 MB auto-load safety limit.',
+        };
+      }
+
+      const data = fs.readFileSync(f.fullPath);
+      totalBytes += data.byteLength;
+
+      // Ensure parseReferenceFolder sees at least `<root>/<slot>/v#/...`
+      const relPath =
+        versionIdx >= 2 ? f.relativePath : `${folderBase}/${f.relativePath}`;
+
+      collected.push({
+        relativePath: relPath,
+        name: f.name,
+        size: data.byteLength,
+        modifiedMs: f.modifiedMs,
+        data: new Uint8Array(data),
+      });
+    }
+
+    return {
+      ok: true,
+      mode: 'container',
+      rootName: inspection.containerRootName || folderBase,
+      files: collected,
+      archiveName: null,
+      archiveData: null,
+      error: null,
+    };
+  }
+
+  if (inspection.recommendedReference?.kind === 'archive') {
+    const arch = inspection.recommendedReference;
+    if (arch.size > maxTotalBytes) {
+      return {
+        ok: false,
+        mode: 'archive',
+        rootName: arch.name,
+        files: [],
+        archiveName: arch.name,
+        archiveData: null,
+        error: 'Detected ZIP archive exceeds the 200 MB auto-load safety limit.',
+      };
+    }
+    const buf = fs.readFileSync(arch.fullPath);
+    return {
+      ok: true,
+      mode: 'archive',
+      rootName: arch.name,
+      files: [],
+      archiveName: arch.name,
+      archiveData: new Uint8Array(buf),
+      error: null,
+    };
+  }
+
+  return {
+    ok: true,
+    mode: 'none',
+    rootName: null,
+    files: [],
+    archiveName: null,
+    archiveData: null,
+    error: null,
+  };
+}
+
+function copyDirectoryRecursive(srcDir, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirectoryRecursive(srcPath, destPath);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
+async function backupExistingFolderContents(folderPath, profileName, providedZipBytes) {
+  ensureDataDirs();
+  let topEntries;
+  try {
+    topEntries = fs.readdirSync(folderPath);
+  } catch {
+    return null;
+  }
+  if (topEntries.length === 0) return null;
+
+  const safeProfile = sanitizeFileName(profileName, 'port').replace(/\.zip$/i, '');
+  const baseName = `backup_before_${safeProfile}_${formatBackupTimestamp()}`;
+
+  if (providedZipBytes && providedZipBytes.byteLength > 0) {
+    const fileName = `${baseName}.zip`;
+    const destZip = path.join(BACKUPS_DIR, fileName);
+    fs.writeFileSync(destZip, Buffer.from(providedZipBytes));
+    saveConfig({ last_backup: new Date().toISOString() });
+    log(`Pre-port backup saved: ${destZip} (${providedZipBytes.byteLength} bytes)`);
+    return { backupName: fileName, backupPath: destZip, kind: 'zip' };
+  }
+
+  // Fallback on Windows: archive existing folder contents via PowerShell Compress-Archive
+  if (process.platform === 'win32') {
+    const fileName = `${baseName}.zip`;
+    const destZip = path.join(BACKUPS_DIR, fileName);
+    const escapedPaths = topEntries
+      .map((name) => `'${path.join(folderPath, name).replace(/'/g, "''")}'`)
+      .join(',');
+    const escapedDest = destZip.replace(/'/g, "''");
+    const zippedOk = await new Promise((resolve) => {
+      const ps = spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `Compress-Archive -LiteralPath ${escapedPaths} -DestinationPath '${escapedDest}' -Force`,
+        ],
+        { windowsHide: true }
+      );
+      ps.on('close', (code) => resolve(code === 0 && fs.existsSync(destZip)));
+      ps.on('error', () => resolve(false));
+    });
+    if (zippedOk) {
+      const stat = fs.statSync(destZip);
+      saveConfig({ last_backup: new Date().toISOString() });
+      log(`Pre-port backup archive saved: ${destZip} (${stat.size} bytes)`);
+      return { backupName: fileName, backupPath: destZip, kind: 'zip' };
+    }
+  }
+
+  // Cross-platform fallback: copy existing folder into a timestamped backup directory
+  const destDir = path.join(BACKUPS_DIR, baseName);
+  copyDirectoryRecursive(folderPath, destDir);
+  saveConfig({ last_backup: new Date().toISOString() });
+  log(`Pre-port backup folder saved: ${destDir}`);
+  return { backupName: baseName, backupPath: destDir, kind: 'folder' };
+}
+
 function findExeRecursive(rootDir) {
   const entries = fs.readdirSync(rootDir, { withFileTypes: true });
   for (const entry of entries) {
@@ -354,6 +878,251 @@ function registerIpcHandlers(mainWindow) {
       throw new Error('Missing backup data.');
     }
     return saveBackupZip(label, bytes);
+  });
+
+  // === Named PC Port Save Folders IPC ===
+  ipcMain.handle('sb:get-port-profiles', () => {
+    const cfg = loadConfig();
+    return {
+      profiles: cfg.portProfiles,
+      activeProfileId: cfg.activePortProfileId,
+    };
+  });
+
+  ipcMain.handle('sb:add-port-profile', (_event, payload) => {
+    const name = typeof payload?.name === 'string' ? payload.name.trim() : '';
+    const rawPath = typeof payload?.folderPath === 'string' ? payload.folderPath.trim() : '';
+    if (!name) {
+      throw new Error('Profile name is required.');
+    }
+    const check = validateDirectoryPath(rawPath);
+    if (!check.ok) {
+      throw new Error(check.error || 'Selected folder does not exist.');
+    }
+    const cfg = loadConfig();
+    const now = new Date().toISOString();
+    const newProfile = {
+      id: crypto.randomUUID(),
+      name,
+      folderPath: check.resolved,
+      createdAt: now,
+      lastUsedAt: cfg.portProfiles.length === 0 ? now : null,
+    };
+    const nextProfiles = [...cfg.portProfiles, newProfile];
+    const nextActiveId = cfg.activePortProfileId || newProfile.id;
+    const saved = saveConfig({
+      portProfiles: nextProfiles,
+      activePortProfileId: nextActiveId,
+    });
+    const inspection = inspectPortFolder(newProfile.folderPath);
+    log(`Added port profile "${newProfile.name}" -> ${newProfile.folderPath}`);
+    return {
+      profile: newProfile,
+      profiles: saved.portProfiles,
+      activeProfileId: saved.activePortProfileId,
+      inspection,
+    };
+  });
+
+  ipcMain.handle('sb:rename-port-profile', (_event, payload) => {
+    const id = typeof payload?.id === 'string' ? payload.id.trim() : '';
+    const name = typeof payload?.name === 'string' ? payload.name.trim() : '';
+    if (!id || !name) {
+      throw new Error('Profile ID and new name are required.');
+    }
+    const cfg = loadConfig();
+    const idx = cfg.portProfiles.findIndex((p) => p.id === id);
+    if (idx === -1) {
+      throw new Error('Port profile not found.');
+    }
+    const oldName = cfg.portProfiles[idx].name;
+    const nextProfiles = cfg.portProfiles.map((p) => (p.id === id ? { ...p, name } : p));
+    const saved = saveConfig({ portProfiles: nextProfiles });
+    log(`Renamed port profile "${oldName}" -> "${name}"`);
+    return {
+      profiles: saved.portProfiles,
+      activeProfileId: saved.activePortProfileId,
+    };
+  });
+
+  ipcMain.handle('sb:remove-port-profile', (_event, payload) => {
+    const id = typeof payload?.id === 'string' ? payload.id.trim() : '';
+    if (!id) {
+      throw new Error('Profile ID is required.');
+    }
+    const cfg = loadConfig();
+    const target = cfg.portProfiles.find((p) => p.id === id);
+    if (!target) {
+      return {
+        profiles: cfg.portProfiles,
+        activeProfileId: cfg.activePortProfileId,
+      };
+    }
+    const nextProfiles = cfg.portProfiles.filter((p) => p.id !== id);
+    const nextActiveId =
+      cfg.activePortProfileId === id ? nextProfiles[0]?.id || null : cfg.activePortProfileId;
+    const saved = saveConfig({
+      portProfiles: nextProfiles,
+      activePortProfileId: nextActiveId,
+    });
+    log(`Removed port profile "${target.name}" (files on disk untouched)`);
+    return {
+      profiles: saved.portProfiles,
+      activeProfileId: saved.activePortProfileId,
+    };
+  });
+
+  ipcMain.handle('sb:set-active-port-profile', (_event, payload) => {
+    const id =
+      typeof payload?.id === 'string' && payload.id.trim() ? payload.id.trim() : null;
+    const cfg = loadConfig();
+    if (id === null) {
+      const saved = saveConfig({ activePortProfileId: null });
+      return {
+        profiles: saved.portProfiles,
+        activeProfileId: null,
+        inspection: null,
+      };
+    }
+    const target = cfg.portProfiles.find((p) => p.id === id);
+    if (!target) {
+      throw new Error('Port profile not found.');
+    }
+    const now = new Date().toISOString();
+    const nextProfiles = cfg.portProfiles.map((p) =>
+      p.id === id ? { ...p, lastUsedAt: now } : p
+    );
+    const saved = saveConfig({
+      portProfiles: nextProfiles,
+      activePortProfileId: id,
+    });
+    const inspection = inspectPortFolder(target.folderPath);
+    return {
+      profiles: saved.portProfiles,
+      activeProfileId: saved.activePortProfileId,
+      inspection,
+    };
+  });
+
+  ipcMain.handle('sb:inspect-port-folder', (_event, payload) => {
+    return inspectPortFolder(payload?.folderPath || '');
+  });
+
+  ipcMain.handle('sb:browse-port-folder', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select PC Port Save Folder',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths?.length) {
+      return { cancelled: true, folderPath: null, inspection: null };
+    }
+    const folderPath = result.filePaths[0];
+    const inspection = inspectPortFolder(folderPath);
+    return { cancelled: false, folderPath, inspection };
+  });
+
+  ipcMain.handle('sb:read-port-folder-files', (_event, payload) => {
+    return readPortFolderFiles(payload?.folderPath || '');
+  });
+
+  ipcMain.handle('sb:export-to-port-profile', async (_event, payload) => {
+    const profileId = typeof payload?.profileId === 'string' ? payload.profileId.trim() : '';
+    const entries = Array.isArray(payload?.entries) ? payload.entries : [];
+    const referenceLabel =
+      typeof payload?.referenceLabel === 'string' ? payload.referenceLabel.trim() : '';
+    const backupZipBytes = payload?.backupZipBytes || null;
+
+    if (!profileId) {
+      throw new Error('No active port profile selected.');
+    }
+    if (entries.length === 0) {
+      throw new Error('No output files to write.');
+    }
+
+    const cfg = loadConfig();
+    const profile = cfg.portProfiles.find((p) => p.id === profileId);
+    if (!profile) {
+      throw new Error('Selected port profile was not found in config.json.');
+    }
+
+    const check = validateDirectoryPath(profile.folderPath);
+    if (!check.ok) {
+      throw new Error(`Target folder is unavailable: ${check.error}`);
+    }
+    const targetRoot = check.resolved;
+
+    // Validate all destination paths before touching disk or backing up
+    const validatedEntries = entries.map((entry) => {
+      const fullPath = sanitizeRelativeTargetPath(targetRoot, entry?.relativePath);
+      return {
+        relativePath: String(entry.relativePath),
+        fullPath,
+        kind: entry.kind === 'empty-dir' ? 'empty-dir' : 'file',
+        data: entry.data,
+      };
+    });
+
+    // Always back up any existing save contents before overwriting
+    const backup = await backupExistingFolderContents(targetRoot, profile.name, backupZipBytes);
+
+    let fileCount = 0;
+    let totalBytes = 0;
+
+    for (const entry of validatedEntries) {
+      if (entry.kind === 'empty-dir') {
+        fs.mkdirSync(entry.fullPath, { recursive: true });
+        continue;
+      }
+      const parentDir = path.dirname(entry.fullPath);
+      fs.mkdirSync(parentDir, { recursive: true });
+      const buf = entry.data ? Buffer.from(entry.data) : Buffer.alloc(0);
+      const tmpPath = `${entry.fullPath}.sb_tmp_${process.pid}_${Date.now()}`;
+      try {
+        fs.writeFileSync(tmpPath, buf);
+        fs.renameSync(tmpPath, entry.fullPath);
+      } catch {
+        try {
+          fs.rmSync(tmpPath, { force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+        fs.writeFileSync(entry.fullPath, buf);
+      }
+      fileCount += 1;
+      totalBytes += buf.byteLength;
+    }
+
+    const now = new Date().toISOString();
+    const nextProfiles = cfg.portProfiles.map((p) =>
+      p.id === profileId ? { ...p, lastUsedAt: now } : p
+    );
+    const saved = saveConfig({
+      portProfiles: nextProfiles,
+      activePortProfileId: profileId,
+    });
+
+    log(
+      `Ported save to profile "${profile.name}" (${targetRoot}) | files=${fileCount} bytes=${totalBytes} | ref=${referenceLabel || 'none'} | backup=${backup ? backup.backupName : 'none (empty folder)'}`
+    );
+
+    return {
+      ok: true,
+      profile: saved.portProfiles.find((p) => p.id === profileId) || profile,
+      profiles: saved.portProfiles,
+      fileCount,
+      totalBytes,
+      backupName: backup?.backupName || null,
+      backupKind: backup?.kind || null,
+    };
+  });
+
+  ipcMain.handle('sb:open-port-folder', async (_event, payload) => {
+    const check = validateDirectoryPath(payload?.folderPath || '');
+    if (!check.ok) {
+      return { ok: false, error: check.error };
+    }
+    const errMsg = await shell.openPath(check.resolved);
+    return { ok: !errMsg, error: errMsg || null };
   });
 
   ipcMain.handle('sb:check-for-updates', async () => {

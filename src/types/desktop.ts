@@ -11,9 +11,77 @@ export interface DesktopAppInfo {
   isPackaged: boolean;
 }
 
+export interface PortProfile {
+  id: string;
+  name: string;
+  folderPath: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface DetectedPortSave {
+  id: string;
+  name: string;
+  relativePath: string;
+  fullPath: string;
+  kind: 'container' | 'file' | 'archive';
+  size: number;
+  modifiedAt: string;
+  modifiedMs: number;
+  version?: string;
+  fileCount?: number;
+  slotCount?: number;
+}
+
+export interface PortFolderInspection {
+  exists: boolean;
+  folderPath: string;
+  foundSaves: DetectedPortSave[];
+  recommendedReference: DetectedPortSave | null;
+  containerRootName: string | null;
+  containerSlotCount: number;
+  containerFileCount: number;
+  hasExistingFiles: boolean;
+  error: string | null;
+}
+
+export interface PortFolderReadResult {
+  ok: boolean;
+  mode: 'container' | 'archive' | 'none';
+  rootName: string | null;
+  files: Array<{
+    relativePath: string;
+    name: string;
+    size: number;
+    modifiedMs: number;
+    data: Uint8Array;
+  }>;
+  archiveName: string | null;
+  archiveData: Uint8Array | null;
+  error: string | null;
+}
+
+export interface PortExportEntry {
+  relativePath: string;
+  kind: 'file' | 'empty-dir';
+  data?: Uint8Array;
+}
+
+export interface PortProfileExportResult {
+  ok: boolean;
+  profile: PortProfile;
+  profiles: PortProfile[];
+  fileCount: number;
+  totalBytes: number;
+  backupName: string | null;
+  backupKind: 'zip' | 'folder' | null;
+}
+
 export interface DesktopConfig {
   last_backup: string | null;
   auto_backup: boolean;
+  portProfiles?: PortProfile[];
+  activePortProfileId?: string | null;
 }
 
 export interface DesktopBackupEntry {
@@ -59,6 +127,40 @@ export interface SaveBridgeDesktopAPI {
     label: string,
     bytes: Uint8Array
   ) => Promise<{ fileName: string; path: string; size: number; config: DesktopConfig }>;
+  getPortProfiles: () => Promise<{ profiles: PortProfile[]; activeProfileId: string | null }>;
+  addPortProfile: (payload: { name: string; folderPath: string }) => Promise<{
+    profile: PortProfile;
+    profiles: PortProfile[];
+    activeProfileId: string | null;
+    inspection: PortFolderInspection;
+  }>;
+  renamePortProfile: (payload: { id: string; name: string }) => Promise<{
+    profiles: PortProfile[];
+    activeProfileId: string | null;
+  }>;
+  removePortProfile: (payload: { id: string }) => Promise<{
+    profiles: PortProfile[];
+    activeProfileId: string | null;
+  }>;
+  setActivePortProfile: (payload: { id: string | null }) => Promise<{
+    profiles: PortProfile[];
+    activeProfileId: string | null;
+    inspection: PortFolderInspection | null;
+  }>;
+  inspectPortFolder: (payload: { folderPath: string }) => Promise<PortFolderInspection>;
+  browsePortFolder: () => Promise<{
+    cancelled: boolean;
+    folderPath: string | null;
+    inspection: PortFolderInspection | null;
+  }>;
+  readPortFolderFiles: (payload: { folderPath: string }) => Promise<PortFolderReadResult>;
+  exportToPortProfile: (payload: {
+    profileId: string;
+    entries: PortExportEntry[];
+    referenceLabel?: string;
+    backupZipBytes?: Uint8Array | null;
+  }) => Promise<PortProfileExportResult>;
+  openPortFolder: (payload: { folderPath: string }) => Promise<{ ok: boolean; error: string | null }>;
   checkForUpdates: () => Promise<UpdateCheckResult>;
   downloadAndApplyUpdate: (
     downloadUrl: string,

@@ -24,6 +24,8 @@ interface OutputTreeViewProps {
   errorCount: number;
   onExportZip: () => void;
   onWriteDirect: () => void;
+  activeProfileName?: string | null;
+  onPortToActiveProfile?: () => void;
   isExporting: boolean;
 }
 
@@ -103,6 +105,8 @@ export function OutputTreeView({
   errorCount,
   onExportZip,
   onWriteDirect,
+  activeProfileName,
+  onPortToActiveProfile,
   isExporting,
 }: OutputTreeViewProps) {
   const canUseDirectWrite = supportsDirectoryPicker();
@@ -248,11 +252,27 @@ export function OutputTreeView({
         )}
 
         <div className="space-y-2.5 border-t border-[#1c232f] pt-4">
+          {activeProfileName && onPortToActiveProfile && (
+            <button
+              type="button"
+              disabled={includedSlotCount === 0 || isExporting}
+              onClick={onPortToActiveProfile}
+              className="flex w-full items-center justify-center gap-2 rounded-md bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-[#041f15] transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-[#1c232f] disabled:text-[#667184] cursor-pointer"
+            >
+              <FolderOutput className="h-4 w-4" aria-hidden="true" />
+              Port to {activeProfileName} (Auto-Backup)
+            </button>
+          )}
+
           <button
             type="button"
             disabled={includedSlotCount === 0 || isExporting}
             onClick={onExportZip}
-            className="flex w-full items-center justify-center gap-2 rounded-md bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-[#041f15] transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-[#1c232f] disabled:text-[#667184] cursor-pointer"
+            className={
+              activeProfileName && onPortToActiveProfile
+                ? 'flex w-full items-center justify-center gap-2 rounded-md border border-[#2f3848] bg-[#181d26] px-4 py-2.5 text-xs font-medium text-[#e6edf3] transition-colors hover:border-[#435066] hover:bg-[#1f2633] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer'
+                : 'flex w-full items-center justify-center gap-2 rounded-md bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-[#041f15] transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-[#1c232f] disabled:text-[#667184] cursor-pointer'
+            }
           >
             <Download className="h-4 w-4" aria-hidden="true" />
             Download Compatible Folder (.ZIP)

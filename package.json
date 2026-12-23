@@ -11,9 +11,9 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist release server.js",
+    "clean": "node -e \"for (const p of ['dist','release','server.js']) require('fs').rmSync(p,{recursive:true,force:true})\"",
     "lint": "tsc --noEmit",
-    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never"
+    "dist:win": "npm run clean && npm run build && electron-builder --win nsis --x64 --publish never"
   },
   "build": {
     "appId": "com.savebridge.app",

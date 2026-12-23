@@ -1758,7 +1758,7 @@ export default function App() {
 
       <footer className="border-t border-[#1b222d] py-5">
         <div className="flex w-full max-w-none flex-wrap items-center justify-between gap-4 px-6 lg:px-10 text-xs text-[#6f7b8e]">
-          <span>SaveBridge · All file conversion runs locally in your browser</span>
+          <span>SaveBridge · All file conversion runs locally on your PC</span>
           <button
             type="button"
             onClick={() => setActiveTab('guide')}

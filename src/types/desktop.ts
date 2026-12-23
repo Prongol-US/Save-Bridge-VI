@@ -91,6 +91,7 @@ export interface DesktopConfig {
   portProfiles?: PortProfile[];
   activePortProfileId?: string | null;
   selectedXboxAccountId?: string | null;
+  xboxAccountLabels?: Record<string, string>;
   selectedGameId?: string;
   saveGaragePath?: string | null;
 }
@@ -104,8 +105,49 @@ export interface XboxAccountInfo {
   packageCount: number;
 }
 
+export interface XboxDetectedContainer {
+  id: string;
+  label: string;
+  packageName: string;
+  folderName: string;
+  path: string;
+  fileCount: number;
+  newestMs: number;
+  modifiedAt: string | null;
+  hasContainersIndex: boolean;
+  isHintMatch: boolean;
+  accountId: string | null;
+}
+
+export interface XboxSaveItem {
+  id: string;
+  name: string;
+  relativePath: string;
+  kind: 'folder' | 'file';
+  fileCount: number;
+  totalBytes: number;
+  modifiedMs: number;
+  modifiedAt: string | null;
+  containerPath?: string;
+  sourceLabel?: string;
+  isMetadata?: boolean;
+}
+
+export interface XboxContainerSavesResult {
+  ok: boolean;
+  sourcePath: string | null;
+  sourceKind: 'wgs-container' | 'manual-folder' | 'manual-zip' | 'manual-file' | 'none';
+  hasContainersIndex: boolean;
+  saves: XboxSaveItem[];
+  archiveName?: string | null;
+  archiveData?: Uint8Array | null;
+  error?: string | null;
+}
+
 export interface XboxAccountsResult {
   accounts: XboxAccountInfo[];
+  containers: XboxDetectedContainer[];
+  xboxAccountLabels?: Record<string, string>;
   xboxAppDetected: boolean;
   selectedAccountId: string | null;
   selectedGameId: string;
@@ -252,6 +294,10 @@ export interface SaveBridgeDesktopAPI {
     accountId: string | null;
     gameId?: string;
   }) => Promise<{ selectedAccountId: string | null; selectedGameId: string }>;
+  saveXboxAccountLabel: (payload: {
+    accountId: string;
+    label: string;
+  }) => Promise<XboxAccountsResult>;
   browseXboxSaveSource: (payload?: { mode?: 'folder' | 'file' }) => Promise<{
     cancelled: boolean;
     sourcePath: string | null;
@@ -266,16 +312,26 @@ export interface SaveBridgeDesktopAPI {
     releasesUrl?: string;
     error?: string | null;
   }>;
+  listXboxContainerSaves: (payload: {
+    accountId?: string | null;
+    gameId?: string;
+    containerPath?: string | null;
+    manualSourcePath?: string | null;
+  }) => Promise<XboxContainerSavesResult>;
   pullXboxCloudSave: (payload: {
     accountId?: string | null;
     gameId?: string;
+    containerPath?: string | null;
     manualSourcePath?: string | null;
+    selectedSavePaths?: string[];
   }) => Promise<XboxPullResult>;
   runXboxToPortPipeline: (payload: {
     accountId?: string | null;
     gameId?: string;
     portProfileId: string;
+    containerPath?: string | null;
     manualSourcePath?: string | null;
+    selectedSavePaths?: string[];
     convertedEntries?: PortExportEntry[];
     rawBackupPath?: string | null;
     rawBackupName?: string | null;

@@ -44,19 +44,19 @@ function ReverseTreeBranch({
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
-              className="flex items-center gap-1.5 text-left font-mono font-medium text-[#f0f4f8] cursor-pointer min-w-0"
+              className="flex items-center gap-1.5 text-left font-mono font-medium text-[#f2f7ef] cursor-pointer min-w-0"
             >
               {expanded ? (
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#6f7b8e]" aria-hidden="true" />
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#6b7e63]" aria-hidden="true" />
               ) : (
-                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#6f7b8e]" aria-hidden="true" />
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#6b7e63]" aria-hidden="true" />
               )}
-              <Folder className="h-3.5 w-3.5 shrink-0 text-emerald-400/90" aria-hidden="true" />
+              <Folder className="h-3.5 w-3.5 shrink-0 text-[#84ee12]/90" aria-hidden="true" />
               <span className="truncate">{node.name}/</span>
             </button>
           ) : (
-            <div className="flex items-center gap-2 pl-5 font-mono text-[#e6edf3] min-w-0">
-              <File className="h-3.5 w-3.5 shrink-0 text-[#7c889b]" aria-hidden="true" />
+            <div className="flex items-center gap-2 pl-5 font-mono text-[#edf4e9] min-w-0">
+              <File className="h-3.5 w-3.5 shrink-0 text-[#768a6e]" aria-hidden="true" />
               <span className="truncate font-semibold">{node.name}</span>
               {node.warning && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-sans text-amber-300 shrink-0">
@@ -70,7 +70,7 @@ function ReverseTreeBranch({
 
         {!isFolder && (
           <div className="flex items-center gap-3 shrink-0 text-[11px]">
-            <span className="hidden sm:inline text-[#7c889b] truncate max-w-md">
+            <span className="hidden sm:inline text-[#768a6e] truncate max-w-md">
               {node.originLabel}
             </span>
             <span className="font-mono tabular-nums text-[#b7c2d0] w-[76px] text-right">
@@ -106,26 +106,26 @@ export function ReverseOutputTreeView({
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1fr_340px] items-start">
       {/* Live Save Garage Output Tree */}
-      <section className="rounded-lg border border-[#232a36] bg-[#12161d] overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#232a36] px-5 py-3.5">
+      <section className="rounded-lg border border-[#1e3315] bg-[#080e06] overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1e3315] px-5 py-3.5">
           <div>
-            <h2 className="font-display text-base font-semibold text-[#f0f4f8]">
+            <h2 className="font-display text-base font-semibold text-[#f2f7ef]">
               Save Garage Output Hierarchy
             </h2>
-            <p className="mt-0.5 text-xs text-[#8b96a7]">
-              Strips <span className="font-mono text-[#c6d0dd]">~hash</span> and{' '}
-              <span className="font-mono text-[#c6d0dd]">v#</span> wrappers, renames{' '}
-              <span className="font-mono text-[#c6d0dd]">0</span>/<span className="font-mono text-[#c6d0dd]">1</span>, and excludes <span className="font-mono text-[#c6d0dd]">manifest</span> and <span className="font-mono text-[#c6d0dd]">blobs</span>.
+            <p className="mt-0.5 text-xs text-[#8aa081]">
+              Strips <span className="font-mono text-[#c7d6bf]">~hash</span> and{' '}
+              <span className="font-mono text-[#c7d6bf]">v#</span> wrappers, renames{' '}
+              <span className="font-mono text-[#c7d6bf]">0</span>/<span className="font-mono text-[#c7d6bf]">1</span>, and excludes <span className="font-mono text-[#c7d6bf]">manifest</span> and <span className="font-mono text-[#c7d6bf]">blobs</span>.
             </p>
           </div>
-          <div className="font-mono text-xs text-[#9fb0c7] tabular-nums">
+          <div className="font-mono text-xs text-[#9bb092] tabular-nums">
             {includedSlotCount} slot{includedSlotCount === 1 ? '' : 's'} included
           </div>
         </div>
 
         <div className="p-3 min-h-[260px] max-h-[540px] overflow-auto">
           {tree.length === 0 ? (
-            <div className="px-4 py-12 text-center text-sm text-[#8b96a7]">
+            <div className="px-4 py-12 text-center text-sm text-[#8aa081]">
               No included port containers to preview. Drop a port save folder and check at least one slot in the Mapping tab.
             </div>
           ) : (
@@ -135,13 +135,13 @@ export function ReverseOutputTreeView({
       </section>
 
       {/* Reverse Export Options */}
-      <aside className="rounded-lg border border-[#232a36] bg-[#12161d] p-5 space-y-5">
+      <aside className="rounded-lg border border-[#1e3315] bg-[#080e06] p-5 space-y-5">
         <div>
-          <h3 className="font-display text-sm font-semibold text-[#f0f4f8]">
+          <h3 className="font-display text-sm font-semibold text-[#f2f7ef]">
             Save Garage Export Options
           </h3>
-          <p className="mt-1 text-xs text-[#8b96a7]">
-            Configure how the exported <span className="font-mono text-[#c6d0dd]">editable</span> structure is packaged.
+          <p className="mt-1 text-xs text-[#8aa081]">
+            Configure how the exported <span className="font-mono text-[#c7d6bf]">editable</span> structure is packaged.
           </p>
         </div>
 
@@ -149,7 +149,7 @@ export function ReverseOutputTreeView({
           <div>
             <label
               htmlFor="reverse-zip-filename"
-              className="block font-medium text-[#c6d0dd] mb-1.5"
+              className="block font-medium text-[#c7d6bf] mb-1.5"
             >
               ZIP archive name
             </label>
@@ -159,23 +159,23 @@ export function ReverseOutputTreeView({
               value={options.zipFileName}
               onChange={(e) => onChangeOptions({ zipFileName: e.target.value })}
               placeholder="savegarage-editable-export"
-              className="w-full rounded-md border border-[#2a3342] bg-[#0f131a] px-3 py-2 font-mono text-xs text-[#f0f4f8] focus:border-emerald-400 focus:outline-none"
+              className="w-full rounded-md border border-[#26421a] bg-[#040803] px-3 py-2 font-mono text-xs text-[#f2f7ef] focus:border-[#84ee12] focus:outline-none"
             />
           </div>
 
-          <div className="space-y-2 border-t border-[#1c232f] pt-4">
+          <div className="space-y-2 border-t border-[#14220e] pt-4">
             <label className="flex items-start gap-2.5 cursor-pointer">
               <input
                 type="checkbox"
                 checked={options.wrapInEditableFolder}
                 onChange={(e) => onChangeOptions({ wrapInEditableFolder: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-[#394559] bg-[#181d26] accent-emerald-500"
+                className="mt-0.5 h-4 w-4 rounded border-[#394559] bg-[#0e180a] accent-[#7be300]"
               />
               <span>
-                <span className="block font-medium text-[#e6edf3]">
+                <span className="block font-medium text-[#edf4e9]">
                   Wrap inside <span className="font-mono">editable/</span> root folder
                 </span>
-                <span className="text-[#7c889b]">
+                <span className="text-[#768a6e]">
                   Uncheck to export <span className="font-mono">000X-Name/</span> folders directly at the ZIP root.
                 </span>
               </span>
@@ -192,12 +192,12 @@ export function ReverseOutputTreeView({
           </div>
         )}
 
-        <div className="space-y-2.5 border-t border-[#1c232f] pt-4">
+        <div className="space-y-2.5 border-t border-[#14220e] pt-4">
           <button
             type="button"
             disabled={includedSlotCount === 0 || isExporting}
             onClick={onExportZip}
-            className="flex w-full items-center justify-center gap-2 rounded-md bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-[#041f15] transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-[#1c232f] disabled:text-[#667184] cursor-pointer"
+            className="flex w-full items-center justify-center gap-2 rounded-md bg-[#7be300] px-4 py-2.5 text-xs font-semibold text-[#030a01] transition-colors hover:bg-[#95f522] disabled:cursor-not-allowed disabled:bg-[#14220e] disabled:text-[#5f7058] cursor-pointer"
           >
             <Download className="h-4 w-4" aria-hidden="true" />
             Download Compatible Folder (.ZIP)
@@ -207,13 +207,13 @@ export function ReverseOutputTreeView({
             type="button"
             disabled={includedSlotCount === 0 || isExporting || !canUseDirectWrite}
             onClick={onWriteDirect}
-            className="flex w-full items-center justify-center gap-2 rounded-md border border-[#2f3848] bg-[#181d26] px-4 py-2.5 text-xs font-medium text-[#e6edf3] transition-colors hover:border-[#435066] hover:bg-[#1f2633] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+            className="flex w-full items-center justify-center gap-2 rounded-md border border-[#2f3848] bg-[#0e180a] px-4 py-2.5 text-xs font-medium text-[#edf4e9] transition-colors hover:border-[#44782d] hover:bg-[#16260f] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
           >
-            <FolderOutput className="h-4 w-4 text-[#9fb0c7]" aria-hidden="true" />
+            <FolderOutput className="h-4 w-4 text-[#9bb092]" aria-hidden="true" />
             Write Directly to Folder
           </button>
 
-          <p className="text-[11px] leading-relaxed text-[#7c889b]">
+          <p className="text-[11px] leading-relaxed text-[#768a6e]">
             {canUseDirectWrite
               ? 'Direct folder writing requires Chromium permissions and may be restricted inside embedded frames. If blocked, download savegarage-editable-export.zip and extract it.'
               : 'Your browser does not support direct folder writing (File System Access API). Download savegarage-editable-export.zip and extract it.'}

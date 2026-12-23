@@ -37,33 +37,33 @@ export function ReverseSlotMappingTable({
 
   if (slots.length === 0) {
     return (
-      <div className="rounded-lg border border-dashed border-[#2a3342] bg-[#10141b] px-6 py-14 text-center">
-        <h3 className="font-display text-base font-semibold text-[#e6edf3]">
+      <div className="rounded-lg border border-dashed border-[#26421a] bg-[#10141b] px-6 py-14 text-center">
+        <h3 className="font-display text-base font-semibold text-[#edf4e9]">
           No port save containers loaded yet
         </h3>
-        <p className="mx-auto mt-2 max-w-2xl text-sm text-[#8b96a7]">
+        <p className="mx-auto mt-2 max-w-2xl text-sm text-[#8aa081]">
           Drop a port save root folder (such as{' '}
-          <span className="font-mono text-[#c6d0dd]">00000000-0000-0000-0000-00007952987a</span>) or individual{' '}
-          <span className="font-mono text-[#c6d0dd]">Name~hash</span> slot folders above to strip hashes/version wrappers and export a clean Save Garage{' '}
-          <span className="font-mono text-[#c6d0dd]">editable/</span> folder.
+          <span className="font-mono text-[#c7d6bf]">00000000-0000-0000-0000-00007952987a</span>) or individual{' '}
+          <span className="font-mono text-[#c7d6bf]">Name~hash</span> slot folders above to strip hashes/version wrappers and export a clean Save Garage{' '}
+          <span className="font-mono text-[#c7d6bf]">editable/</span> folder.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="rounded-lg border border-[#232a36] bg-[#12161d] overflow-hidden">
+    <div className="rounded-lg border border-[#1e3315] bg-[#080e06] overflow-hidden">
       <div className="overflow-x-auto">
         <table className="w-full min-w-[980px] border-collapse text-left text-sm">
           <thead>
-            <tr className="border-b border-[#232a36] bg-[#0f131a] text-xs font-medium text-[#8b96a7]">
+            <tr className="border-b border-[#1e3315] bg-[#040803] text-xs font-medium text-[#8aa081]">
               <th className="w-10 px-4 py-3 text-center">
                 <input
                   type="checkbox"
                   checked={allIncluded}
                   onChange={(e) => onToggleAllIncluded(e.target.checked)}
                   aria-label="Include all slots in Save Garage export"
-                  className="h-4 w-4 rounded border-[#394559] bg-[#181d26] accent-emerald-500 cursor-pointer"
+                  className="h-4 w-4 rounded border-[#394559] bg-[#0e180a] accent-[#7be300] cursor-pointer"
                 />
               </th>
               <th className="px-3 py-3">Port container</th>
@@ -76,7 +76,7 @@ export function ReverseSlotMappingTable({
               <th className="px-4 py-3 text-right">Inspect</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#1c232f]">
+          <tbody className="divide-y divide-[#14220e]">
             {slots.map((slot) => {
               const vc = getReverseVersionContent(slot);
               const slotIssues = issues.filter((i) => i.slotId === slot.id);
@@ -98,7 +98,7 @@ export function ReverseSlotMappingTable({
                 <tr
                   key={slot.id}
                   className={`transition-colors duration-100 ${
-                    slot.included ? 'hover:bg-[#171c25]' : 'opacity-50 hover:bg-[#141921]'
+                    slot.included ? 'hover:bg-[#0d1709]' : 'opacity-50 hover:bg-[#0a1207]'
                   }`}
                 >
                   <td className="px-4 py-3.5 text-center align-top">
@@ -107,16 +107,16 @@ export function ReverseSlotMappingTable({
                       checked={slot.included}
                       onChange={() => onToggleInclude(slot.id)}
                       aria-label={`Include ${slot.sourceFolderName}`}
-                      className="mt-1 h-4 w-4 rounded border-[#394559] bg-[#181d26] accent-emerald-500 cursor-pointer"
+                      className="mt-1 h-4 w-4 rounded border-[#394559] bg-[#0e180a] accent-[#7be300] cursor-pointer"
                     />
                   </td>
 
                   {/* Port Container */}
                   <td className="px-3 py-3 align-top">
-                    <div className="font-mono text-xs font-semibold text-[#f0f4f8]">
+                    <div className="font-mono text-xs font-semibold text-[#f2f7ef]">
                       {slot.sourceFolderName}
                     </div>
-                    <div className="mt-1 text-[11px] text-[#7c889b] font-mono truncate max-w-[300px] xl:max-w-none" title={slot.sourceFolderPath}>
+                    <div className="mt-1 text-[11px] text-[#768a6e] font-mono truncate max-w-[300px] xl:max-w-none" title={slot.sourceFolderPath}>
                       {slot.hash ? `stripped ~${slot.hash.slice(0, 8)}…` : 'no ~hash suffix'}
                     </div>
                     {refKeys.length > 0 && (
@@ -127,7 +127,7 @@ export function ReverseSlotMappingTable({
                           onChange={(e) =>
                             onSelectRefGarageMatch(slot.id, e.target.value || null)
                           }
-                          className="w-full min-w-[180px] rounded border border-[#2a3342] bg-[#0f131a] px-2 py-1 text-[11px] font-mono text-[#c6d0dd] focus:border-emerald-400 focus:outline-none"
+                          className="w-full min-w-[180px] rounded border border-[#26421a] bg-[#040803] px-2 py-1 text-[11px] font-mono text-[#c7d6bf] focus:border-[#84ee12] focus:outline-none"
                         >
                           <option value="">Default prefix</option>
                           {refKeys.map((rk) => (
@@ -152,7 +152,7 @@ export function ReverseSlotMappingTable({
                         value={slot.selectedVersion}
                         onChange={(e) => onUpdateVersion(slot.id, e.target.value)}
                         aria-label={`Source version folder for ${slot.sourceFolderName}`}
-                        className="w-full rounded border border-[#2a3342] bg-[#0f131a] px-2 py-1.5 font-mono text-xs text-[#f0f4f8] focus:border-emerald-400 focus:outline-none"
+                        className="w-full rounded border border-[#26421a] bg-[#040803] px-2 py-1.5 font-mono text-xs text-[#f2f7ef] focus:border-[#84ee12] focus:outline-none"
                       >
                         {slot.versions.map((v) => (
                           <option key={v} value={v}>
@@ -161,11 +161,11 @@ export function ReverseSlotMappingTable({
                         ))}
                       </select>
                     ) : (
-                      <div className="font-mono text-xs font-semibold text-emerald-300 pt-1">
+                      <div className="font-mono text-xs font-semibold text-[#9bf731] pt-1">
                         {slot.selectedVersion}
                       </div>
                     )}
-                    <div className="mt-1 text-[11px] text-[#7c889b]">
+                    <div className="mt-1 text-[11px] text-[#768a6e]">
                       {slot.missingVersionFolder
                         ? 'Missing v# dir'
                         : slot.versions.length > 1
@@ -182,9 +182,9 @@ export function ReverseSlotMappingTable({
                       onChange={(e) => onUpdateTargetFolder(slot.id, e.target.value)}
                       aria-label={`Target Save Garage folder name for ${slot.sourceFolderName}`}
                       placeholder="0000-Player"
-                      className="w-full min-w-[200px] rounded border border-[#2a3342] bg-[#0f131a] px-2.5 py-1.5 font-mono text-xs text-[#f0f4f8] focus:border-emerald-400 focus:outline-none"
+                      className="w-full min-w-[200px] rounded border border-[#26421a] bg-[#040803] px-2.5 py-1.5 font-mono text-xs text-[#f2f7ef] focus:border-[#84ee12] focus:outline-none"
                     />
-                    <div className="mt-1 text-[11px] text-[#7c889b]">
+                    <div className="mt-1 text-[11px] text-[#768a6e]">
                       {slot.matchedGarageRefKey
                         ? 'Matched from reference editable/'
                         : 'Auto-assigned Save Garage prefix'}
@@ -193,7 +193,7 @@ export function ReverseSlotMappingTable({
 
                   {/* 0 -> Save Game Data */}
                   <td className="px-3 py-3 align-top">
-                    <div className="font-mono text-xs text-[#e6edf3]">
+                    <div className="font-mono text-xs text-[#edf4e9]">
                       {vc?.dataFile0 ? slot.targetDataFileName : 'Missing file 0'}
                     </div>
                     <div className={`mt-1 font-mono text-[11px] tabular-nums ${vc?.dataFile0 ? 'text-[#b7c2d0]' : 'text-rose-400'}`}>
@@ -203,7 +203,7 @@ export function ReverseSlotMappingTable({
 
                   {/* 1 -> Save Game Header */}
                   <td className="px-3 py-3 align-top">
-                    <div className="font-mono text-xs text-[#e6edf3]">
+                    <div className="font-mono text-xs text-[#edf4e9]">
                       {vc?.headerFile1 ? slot.targetHeaderFileName : 'Missing file 1'}
                     </div>
                     <div className={`mt-1 font-mono text-[11px] tabular-nums ${vc?.headerFile1 ? 'text-[#b7c2d0]' : 'text-amber-300'}`}>
@@ -213,10 +213,10 @@ export function ReverseSlotMappingTable({
 
                   {/* Manifest & Blobs (Inspector only) */}
                   <td className="px-3 py-3 align-top">
-                    <div className="text-[11px] font-mono text-[#9fb0c7]">
+                    <div className="text-[11px] font-mono text-[#9bb092]">
                       {manifestSummary} · {blobsSummary}
                     </div>
-                    <div className="mt-1 text-[11px] text-[#7c889b]">
+                    <div className="mt-1 text-[11px] text-[#768a6e]">
                       Excluded from export · inspect only
                     </div>
                   </td>
@@ -224,7 +224,7 @@ export function ReverseSlotMappingTable({
                   {/* Validation Status */}
                   <td className="px-3 py-3 align-top">
                     {!slot.included ? (
-                      <span className="text-xs text-[#6f7b8e]">Excluded</span>
+                      <span className="text-xs text-[#6b7e63]">Excluded</span>
                     ) : hasError ? (
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-300">
                         <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
@@ -236,13 +236,13 @@ export function ReverseSlotMappingTable({
                         Warning
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300">
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#9bf731]">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#84ee12]" aria-hidden="true" />
                         Ready
                       </span>
                     )}
                     {slotIssues.length > 0 && slot.included && (
-                      <div className="mt-1 max-w-[260px] xl:max-w-none text-[11px] leading-snug text-[#8b96a7]">
+                      <div className="mt-1 max-w-[260px] xl:max-w-none text-[11px] leading-snug text-[#8aa081]">
                         {slotIssues[0].code === 'MISSING_VERSION_DIR'
                           ? 'Missing v# subfolder'
                           : slotIssues[0].code === 'MISSING_PORT_0'
@@ -263,7 +263,7 @@ export function ReverseSlotMappingTable({
                     <button
                       type="button"
                       onClick={() => onInspectSlot(slot.id)}
-                      className="inline-flex items-center gap-1.5 rounded border border-[#2c3647] bg-[#181d26] px-2.5 py-1.5 text-xs font-medium text-[#e6edf3] transition-colors hover:border-emerald-400/60 hover:text-emerald-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                      className="inline-flex items-center gap-1.5 rounded border border-[#2c3647] bg-[#0e180a] px-2.5 py-1.5 text-xs font-medium text-[#edf4e9] transition-colors hover:border-[#84ee12]/60 hover:text-[#c2fb7c] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#84ee12]"
                     >
                       <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                       Inspect

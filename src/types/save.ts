@@ -156,7 +156,7 @@ export interface OutputTreeNode {
 
 export type WorkspaceTab = 'mapping' | 'tree' | 'inspector' | 'guide';
 
-export type ConversionDirection = 'garage-to-port' | 'port-to-garage';
+export type ConversionDirection = 'automated' | 'garage-to-port' | 'port-to-garage';
 
 export interface ReferenceGarageSlot {
   /** Base name stripped of numeric prefix, e.g. "Player" */

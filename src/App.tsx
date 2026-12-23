@@ -36,6 +36,7 @@ import type {
   XboxAccountInfo,
   XboxPipelineResult,
   XboxPipelineStatusPayload,
+  XboxSaveItem,
 } from './types/desktop';
 import {
   DEFAULT_GAME_ID,
@@ -103,7 +104,7 @@ function mergeFilesByPath(existing: IngestedFile[], added: IngestedFile[]): Inge
 }
 
 export default function App() {
-  const [direction, setDirection] = useState<ConversionDirection>('garage-to-port');
+  const [direction, setDirection] = useState<ConversionDirection>('automated');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('mapping');
 
   // === Forward mode state (Save Garage -> Port) ===
@@ -155,12 +156,21 @@ export default function App() {
   const [supportedGames, setSupportedGames] = useState<SupportedGame[]>(DEFAULT_SUPPORTED_GAMES);
   const [selectedGameId, setSelectedGameId] = useState<string>(DEFAULT_GAME_ID);
   const [xboxAccounts, setXboxAccounts] = useState<XboxAccountInfo[]>([]);
+  const [xboxAccountLabels, setXboxAccountLabels] = useState<Record<string, string>>({});
   const [selectedXboxAccountId, setSelectedXboxAccountId] = useState<string | null>(null);
   const [xboxAppDetected, setXboxAppDetected] = useState(false);
   const [isScanningXboxAccounts, setIsScanningXboxAccounts] = useState(false);
   const [saveGarageDetected, setSaveGarageDetected] = useState(false);
   const [saveGaragePath, setSaveGaragePath] = useState<string | null>(null);
   const [manualXboxSourcePath, setManualXboxSourcePath] = useState<string | null>(null);
+  const [xboxSaves, setXboxSaves] = useState<XboxSaveItem[]>([]);
+  const [selectedXboxSaveIds, setSelectedXboxSaveIds] = useState<string[]>([]);
+  const [isLoadingXboxSaves, setIsLoadingXboxSaves] = useState(false);
+  const [xboxSavesError, setXboxSavesError] = useState<string | null>(null);
+  const [isDownloadingXboxZip, setIsDownloadingXboxZip] = useState(false);
+  const [activeActionSaveId, setActiveActionSaveId] = useState<string | null>(null);
+  const [xboxDownloadNotice, setXboxDownloadNotice] = useState<string | null>(null);
+  const xboxSaveListSeqRef = useRef(0);
   const [xboxPipelineStatus, setXboxPipelineStatus] = useState<XboxPipelineStatusPayload | null>(null);
   const [isRunningXboxPipeline, setIsRunningXboxPipeline] = useState(false);
   const [xboxPipelineError, setXboxPipelineError] = useState<string | null>(null);
@@ -560,6 +570,7 @@ export default function App() {
         setSupportedGames(gamesRes);
       }
       setXboxAccounts(accountsRes.accounts);
+      setXboxAccountLabels(accountsRes.xboxAccountLabels || {});
       setXboxAppDetected(accountsRes.xboxAppDetected);
       setSelectedXboxAccountId(accountsRes.selectedAccountId);
       setSelectedGameId(accountsRes.selectedGameId || DEFAULT_GAME_ID);
@@ -615,12 +626,398 @@ export default function App() {
     [selectedGameId]
   );
 
+  const handleSaveXboxAccountLabel = useCallback(
+    async (accountId: string, label: string) => {
+      const desktop = window.saveBridgeDesktop;
+      if (!desktop || !accountId) return;
+      const updated = await desktop.saveXboxAccountLabel({ accountId, label });
+      setXboxAccounts(updated.accounts);
+      setXboxAccountLabels(updated.xboxAccountLabels || {});
+    },
+    []
+  );
+
+  const refreshXboxSaves = useCallback(async () => {
+    const desktop = window.saveBridgeDesktop;
+    if (!desktop) return;
+
+    const seq = ++xboxSaveListSeqRef.current;
+    setIsLoadingXboxSaves(true);
+    setXboxSavesError(null);
+    setXboxDownloadNotice(null);
+
+    try {
+      // Automated mode: pass '__all__' when no manual source is picked so every local Xbox save appears directly
+      const res = await desktop.listXboxContainerSaves({
+        accountId: selectedXboxAccountId,
+        gameId: selectedGameId,
+        containerPath: manualXboxSourcePath ? null : '__all__',
+        manualSourcePath: manualXboxSourcePath,
+      });
+      if (seq !== xboxSaveListSeqRef.current) return;
+
+      if (!res.ok) {
+        setXboxSaves([]);
+        setSelectedXboxSaveIds([]);
+        setXboxSavesError(res.error || 'Could not read saves.');
+        return;
+      }
+
+      let discovered: XboxSaveItem[] = res.saves;
+
+      // Parse manual ZIP archive entries in renderer using bundled JSZip (no Node zip deps needed)
+      if (res.sourceKind === 'manual-zip' && res.archiveData) {
+        const zip = await JSZip.loadAsync(res.archiveData);
+        if (seq !== xboxSaveListSeqRef.current) return;
+        const grouped = new Map<
+          string,
+          { fileCount: number; totalBytes: number; modifiedMs: number; kind: 'folder' | 'file' }
+        >();
+        for (const zEntry of Object.values(zip.files)) {
+          if (zEntry.dir) continue;
+          const norm = normalizePath(zEntry.name);
+          if (!norm || norm.toLowerCase().includes('__macosx/')) continue;
+          const parts = norm.split('/').filter(Boolean);
+          if (parts.length === 0) continue;
+          const top = parts[0];
+          const isNested = parts.length > 1;
+          const modMs = zEntry.date ? zEntry.date.getTime() : 0;
+          const size = (await zEntry.async('uint8array')).byteLength;
+          const existing = grouped.get(top);
+          if (existing) {
+            existing.fileCount += 1;
+            existing.totalBytes += size;
+            if (modMs > existing.modifiedMs) existing.modifiedMs = modMs;
+            if (isNested) existing.kind = 'folder';
+          } else {
+            grouped.set(top, {
+              fileCount: 1,
+              totalBytes: size,
+              modifiedMs: modMs,
+              kind: isNested ? 'folder' : 'file',
+            });
+          }
+        }
+        discovered = Array.from(grouped.entries())
+          .map(([top, info]) => ({
+            id: `${res.sourcePath || 'zip'}::${top}`,
+            name: top,
+            relativePath: top,
+            kind: info.kind,
+            fileCount: info.fileCount,
+            totalBytes: info.totalBytes,
+            modifiedMs: info.modifiedMs,
+            modifiedAt: info.modifiedMs > 0 ? new Date(info.modifiedMs).toISOString() : null,
+            containerPath: res.sourcePath || undefined,
+            sourceLabel: res.archiveName || 'ZIP Archive',
+          }))
+          .sort((a, b) => b.modifiedMs - a.modifiedMs);
+      }
+
+      setXboxSaves(discovered);
+      setSelectedXboxSaveIds((prev) => {
+        const valid = new Set(discovered.map((s) => s.id));
+        return prev.filter((id) => valid.has(id));
+      });
+    } catch (err) {
+      if (seq !== xboxSaveListSeqRef.current) return;
+      setXboxSaves([]);
+      setSelectedXboxSaveIds([]);
+      setXboxSavesError(err instanceof Error ? err.message : 'Failed to scan saves.');
+    } finally {
+      if (seq === xboxSaveListSeqRef.current) {
+        setIsLoadingXboxSaves(false);
+      }
+    }
+  }, [selectedXboxAccountId, selectedGameId, manualXboxSourcePath]);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    void refreshXboxSaves();
+  }, [isDesktop, refreshXboxSaves]);
+
+  const handleRefreshAllXbox = useCallback(async () => {
+    await refreshXboxAccounts();
+    await refreshXboxSaves();
+  }, [refreshXboxAccounts, refreshXboxSaves]);
+
+  const handleToggleXboxSave = useCallback((saveId: string) => {
+    setXboxDownloadNotice(null);
+    setSelectedXboxSaveIds((prev) =>
+      prev.includes(saveId) ? prev.filter((id) => id !== saveId) : [...prev, saveId]
+    );
+  }, []);
+
+  const handleClearXboxSaves = useCallback(() => {
+    setXboxDownloadNotice(null);
+    setSelectedXboxSaveIds([]);
+  }, []);
+
+  const matchesAnySelectedSave = useCallback((relativePath: string, selected: string[]) => {
+    const rel = normalizePath(relativePath).replace(/^\/+|\/+$/g, '');
+    return selected.some((sel) => {
+      const s = normalizePath(sel).replace(/^\/+|\/+$/g, '');
+      return rel === s || rel.startsWith(`${s}/`);
+    });
+  }, []);
+
+  const pullGroupedXboxSaves = useCallback(
+    async (targetSaves: XboxSaveItem[]) => {
+      const desktop = window.saveBridgeDesktop;
+      if (!desktop || targetSaves.length === 0) {
+        throw new Error('No saves selected.');
+      }
+      // Group saves by their exact source container (so batch actions work across multiple containers)
+      const groups = new Map<string, string[]>();
+      for (const save of targetSaves) {
+        const key = manualXboxSourcePath || save.containerPath || '';
+        const list = groups.get(key) || [];
+        list.push(save.relativePath);
+        groups.set(key, list);
+      }
+
+      const pulledFiles: Array<{ relativePath: string; name: string; size: number; modifiedMs: number; data: Uint8Array }> = [];
+      let lastBackupPath: string | null = null;
+      let lastBackupName: string | null = null;
+      let lastSourcePath: string | null = null;
+      const multipleGroups = groups.size > 1;
+
+      for (const [srcPath, relPaths] of groups.entries()) {
+        const isManual = Boolean(manualXboxSourcePath);
+        const pulled = await desktop.pullXboxCloudSave({
+          accountId: selectedXboxAccountId,
+          gameId: selectedGameId,
+          containerPath: !isManual && srcPath ? srcPath : null,
+          manualSourcePath: isManual ? manualXboxSourcePath : null,
+          selectedSavePaths: relPaths,
+        });
+        lastBackupPath = pulled.backupPath;
+        lastBackupName = pulled.backupName;
+        lastSourcePath = pulled.sourcePath;
+
+        if (pulled.archiveData) {
+          const srcZip = await JSZip.loadAsync(pulled.archiveData);
+          for (const zEntry of Object.values(srcZip.files)) {
+            if (zEntry.dir) continue;
+            const norm = normalizePath(zEntry.name);
+            if (!norm || norm.toLowerCase().includes('__macosx/')) continue;
+            if (!matchesAnySelectedSave(norm, relPaths)) continue;
+            const bytes = await zEntry.async('uint8array');
+            const parts = norm.split('/').filter(Boolean);
+            const leafName = parts[parts.length - 1] || zEntry.name;
+            pulledFiles.push({
+              relativePath: norm,
+              name: leafName,
+              size: bytes.byteLength,
+              modifiedMs: zEntry.date ? zEntry.date.getTime() : Date.now(),
+              data: bytes,
+            });
+          }
+        } else {
+          const groupPrefix = multipleGroups && srcPath
+            ? srcPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || ''
+            : '';
+          for (const item of pulled.files) {
+            const rel = normalizePath(item.relativePath);
+            pulledFiles.push({
+              relativePath: groupPrefix ? `${groupPrefix}/${rel}` : rel,
+              name: item.name,
+              size: item.size,
+              modifiedMs: item.modifiedMs || Date.now(),
+              data: item.data,
+            });
+          }
+        }
+      }
+
+      if (pulledFiles.length === 0) {
+        throw new Error('No files matched your selected save(s).');
+      }
+
+      return {
+        files: pulledFiles,
+        rawBackupPath: lastBackupPath,
+        rawBackupName: lastBackupName,
+        sourcePathUsed: lastSourcePath,
+      };
+    },
+    [manualXboxSourcePath, selectedXboxAccountId, selectedGameId, matchesAnySelectedSave]
+  );
+
+  const downloadXboxSaves = useCallback(
+    async (targetSaves: XboxSaveItem[], triggerSaveId: string | null) => {
+      if (targetSaves.length === 0) return;
+      setIsDownloadingXboxZip(true);
+      setActiveActionSaveId(triggerSaveId);
+      setXboxPipelineError(null);
+      setXboxDownloadNotice(null);
+
+      try {
+        const pulled = await pullGroupedXboxSaves(targetSaves);
+        const outZip = new JSZip();
+        for (const item of pulled.files) {
+          outZip.file(item.relativePath, item.data, {
+            date: new Date(item.modifiedMs),
+          });
+        }
+        const blob = await outZip.generateAsync({ type: 'blob' });
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const labelPart =
+          targetSaves.length === 1
+            ? targetSaves[0].name.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 32)
+            : `${targetSaves.length}-saves`;
+        const fileName = `${selectedGameId}-xbox-${labelPart}-${stamp}.zip`;
+
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+        setXboxDownloadNotice(`Downloaded ${fileName}`);
+      } catch (err) {
+        setXboxPipelineError(err instanceof Error ? err.message : 'Download failed.');
+      } finally {
+        setIsDownloadingXboxZip(false);
+        setActiveActionSaveId(null);
+      }
+    },
+    [pullGroupedXboxSaves, selectedGameId]
+  );
+
+  const runXboxPortForSaves = useCallback(
+    async (targetSaves: XboxSaveItem[], triggerSaveId: string | null) => {
+      const desktop = window.saveBridgeDesktop;
+      const targetProfile = portProfiles.find((p) => p.id === activePortProfileId) ?? null;
+      if (!desktop || !targetProfile || targetSaves.length === 0) return;
+
+      setIsRunningXboxPipeline(true);
+      setActiveActionSaveId(triggerSaveId);
+      setXboxPipelineError(null);
+      setXboxPipelineResult(null);
+      setXboxDownloadNotice(null);
+      setXboxPipelineStatus({
+        step: 1,
+        totalSteps: 4,
+        phase: 'pulling',
+        message: `Pulling ${targetSaves.length === 1 ? targetSaves[0].name : `${targetSaves.length} saves`}...`,
+      });
+
+      try {
+        const pulled = await pullGroupedXboxSaves(targetSaves);
+
+        setXboxPipelineStatus({
+          step: 3,
+          totalSteps: 4,
+          phase: 'converting',
+          message: 'Converting...',
+        });
+
+        const ingested: IngestedFile[] = pulled.files.map((item) => {
+          const copy = new Uint8Array(item.data.byteLength);
+          copy.set(item.data);
+          const file = new File([copy.buffer], item.name, {
+            lastModified: item.modifiedMs || Date.now(),
+          });
+          return {
+            path: normalizePath(item.relativePath),
+            name: item.name,
+            file,
+            size: file.size,
+          };
+        });
+
+        const { slots: parsedSlots, rootMetadata: meta } = await parseSaveGarageFiles(
+          ingested,
+          refSlots
+        );
+        const enriched = await enrichSlots(parsedSlots, refSlots);
+        setSourceFiles(ingested);
+        setSlots(enriched);
+        setRootMetadata(meta);
+        setSelectedSlotId(enriched[0]?.id ?? null);
+
+        const referenceUsed =
+          portFolderInspection?.recommendedReference?.name || refRootFolder || 'none';
+
+        let convertedEntries;
+        if (enriched.some((s) => s.included)) {
+          const folderBase = targetProfile.folderPath
+            .replace(/[\\/]+$/, '')
+            .split(/[\\/]/)
+            .pop()
+            ?.toLowerCase();
+          const effectiveOptions: ExportOptions =
+            exportOptions.includeRootFolder &&
+            exportOptions.rootFolderName.trim() &&
+            folderBase &&
+            exportOptions.rootFolderName.trim().toLowerCase() === folderBase
+              ? { ...exportOptions, includeRootFolder: false }
+              : exportOptions;
+
+          const collected = await collectPortOutputEntries(enriched, refSlots, effectiveOptions);
+          convertedEntries = collected.entries;
+        } else {
+          convertedEntries = await Promise.all(
+            ingested.map(async (f) => ({
+              relativePath: f.path,
+              kind: 'file' as const,
+              data: new Uint8Array(await f.file.arrayBuffer()),
+            }))
+          );
+        }
+
+        const result = await desktop.runXboxToPortPipeline({
+          accountId: selectedXboxAccountId,
+          gameId: selectedGameId,
+          portProfileId: targetProfile.id,
+          convertedEntries,
+          rawBackupPath: pulled.rawBackupPath,
+          rawBackupName: pulled.rawBackupName,
+          sourcePathUsed: pulled.sourcePathUsed,
+          referenceUsed,
+        });
+
+        setPortProfiles(result.profiles);
+        setXboxPipelineResult(result);
+
+        const updatedInspection = await desktop.inspectPortFolder({
+          folderPath: result.destinationPath,
+        });
+        setPortFolderInspection(updatedInspection);
+      } catch (err) {
+        setXboxPipelineError(err instanceof Error ? err.message : 'Port failed.');
+        setXboxPipelineStatus(null);
+      } finally {
+        setIsRunningXboxPipeline(false);
+        setActiveActionSaveId(null);
+      }
+    },
+    [
+      portProfiles,
+      activePortProfileId,
+      pullGroupedXboxSaves,
+      refSlots,
+      enrichSlots,
+      portFolderInspection,
+      refRootFolder,
+      exportOptions,
+      selectedXboxAccountId,
+      selectedGameId,
+    ]
+  );
+
   const handleSelectManualXboxSource = useCallback(async (mode: 'folder' | 'file') => {
     const desktop = window.saveBridgeDesktop;
     if (!desktop) return;
     setXboxPipelineError(null);
+    setXboxDownloadNotice(null);
     const res = await desktop.browseXboxSaveSource({ mode });
     if (!res.cancelled && res.sourcePath) {
+      setSelectedXboxSaveIds([]);
       setManualXboxSourcePath(res.sourcePath);
       setXboxPipelineResult(null);
     }
@@ -639,160 +1036,6 @@ export default function App() {
       setXboxPipelineError(`Could not open Save Garage: ${res.error}`);
     }
   }, []);
-
-  const handleRunXboxToPortPipeline = useCallback(async () => {
-    const desktop = window.saveBridgeDesktop;
-    const targetProfile = portProfiles.find((p) => p.id === activePortProfileId) ?? null;
-    if (!desktop || !targetProfile) return;
-
-    setIsRunningXboxPipeline(true);
-    setXboxPipelineError(null);
-    setXboxPipelineResult(null);
-    setXboxPipelineStatus({
-      step: 1,
-      totalSteps: 4,
-      phase: 'pulling',
-      message: 'Locating synced Xbox cloud save...',
-    });
-
-    try {
-      // Steps 1 & 2: Read-only pull from Xbox WGS/manual source + immediate raw backup
-      const pulled = await desktop.pullXboxCloudSave({
-        accountId: selectedXboxAccountId,
-        gameId: selectedGameId,
-        manualSourcePath: manualXboxSourcePath,
-      });
-
-      // Step 3: Convert pulled save through Save-Bridge-VI's existing mapping/conversion pipeline
-      setXboxPipelineStatus({
-        step: 3,
-        totalSteps: 4,
-        phase: 'converting',
-        message: 'Converting pulled Xbox save using reference save...',
-      });
-
-      let ingested: IngestedFile[] = [];
-      if (pulled.archiveData) {
-        const zip = await JSZip.loadAsync(pulled.archiveData);
-        for (const zEntry of Object.values(zip.files)) {
-          if (zEntry.dir) continue;
-          if (zEntry.name.toLowerCase().includes('__macosx/')) continue;
-          const bytes = await zEntry.async('uint8array');
-          const parts = normalizePath(zEntry.name).split('/').filter(Boolean);
-          const leafName = parts[parts.length - 1] || zEntry.name;
-          const copy = new Uint8Array(bytes.byteLength);
-          copy.set(bytes);
-          const file = new File([copy.buffer], leafName, {
-            lastModified: zEntry.date ? zEntry.date.getTime() : Date.now(),
-          });
-          ingested.push({
-            path: normalizePath(zEntry.name),
-            name: leafName,
-            file,
-            size: file.size,
-          });
-        }
-      } else {
-        ingested = pulled.files.map((item) => {
-          const copy = new Uint8Array(item.data.byteLength);
-          copy.set(item.data);
-          const file = new File([copy.buffer], item.name, {
-            lastModified: item.modifiedMs || Date.now(),
-          });
-          return {
-            path: normalizePath(item.relativePath),
-            name: item.name,
-            file,
-            size: file.size,
-          };
-        });
-      }
-
-      if (ingested.length === 0) {
-        throw new Error('The pulled Xbox save source contained no files to convert.');
-      }
-
-      // Reuse exact existing parser + enricher + exporter pipeline
-      const { slots: parsedSlots, rootMetadata: meta } = await parseSaveGarageFiles(
-        ingested,
-        refSlots
-      );
-      const enriched = await enrichSlots(parsedSlots, refSlots);
-      setSourceFiles(ingested);
-      setSlots(enriched);
-      setRootMetadata(meta);
-      setSelectedSlotId(enriched[0]?.id ?? null);
-
-      const referenceUsed =
-        portFolderInspection?.recommendedReference?.name || refRootFolder || 'none';
-
-      let convertedEntries;
-      if (enriched.some((s) => s.included)) {
-        const folderBase = targetProfile.folderPath
-          .replace(/[\\/]+$/, '')
-          .split(/[\\/]/)
-          .pop()
-          ?.toLowerCase();
-        const effectiveOptions: ExportOptions =
-          exportOptions.includeRootFolder &&
-          exportOptions.rootFolderName.trim() &&
-          folderBase &&
-          exportOptions.rootFolderName.trim().toLowerCase() === folderBase
-            ? { ...exportOptions, includeRootFolder: false }
-            : exportOptions;
-
-        const collected = await collectPortOutputEntries(enriched, refSlots, effectiveOptions);
-        convertedEntries = collected.entries;
-      } else {
-        // Fallback: preserve raw pulled layout if no Save Garage slot pattern was matched
-        convertedEntries = await Promise.all(
-          ingested.map(async (f) => ({
-            relativePath: f.path,
-            kind: 'file' as const,
-            data: new Uint8Array(await f.file.arrayBuffer()),
-          }))
-        );
-      }
-
-      // Step 4: Pre-overwrite backup + atomic write (.tmp -> verify non-zero -> rename) into destination port folder
-      const result = await desktop.runXboxToPortPipeline({
-        accountId: selectedXboxAccountId,
-        gameId: selectedGameId,
-        portProfileId: targetProfile.id,
-        convertedEntries,
-        rawBackupPath: pulled.backupPath,
-        rawBackupName: pulled.backupName,
-        sourcePathUsed: pulled.sourcePath,
-        referenceUsed,
-      });
-
-      setPortProfiles(result.profiles);
-      setXboxPipelineResult(result);
-
-      const updatedInspection = await desktop.inspectPortFolder({
-        folderPath: result.destinationPath,
-      });
-      setPortFolderInspection(updatedInspection);
-    } catch (err) {
-      setXboxPipelineError(
-        err instanceof Error ? err.message : 'Xbox-to-Port pipeline failed.'
-      );
-      setXboxPipelineStatus(null);
-    } finally {
-      setIsRunningXboxPipeline(false);
-    }
-  }, [
-    portProfiles,
-    activePortProfileId,
-    selectedXboxAccountId,
-    selectedGameId,
-    manualXboxSourcePath,
-    refSlots,
-    enrichSlots,
-    portFolderInspection,
-    refRootFolder,
-    exportOptions,
-  ]);
 
   const handleSelectPortProfile = useCallback(
     async (profileId: string) => {
@@ -958,7 +1201,7 @@ export default function App() {
       setRootMetadata([]);
       setSelectedSlotId(null);
       setExportOptions(DEFAULT_EXPORT_OPTIONS);
-    } else {
+    } else if (direction === 'port-to-garage') {
       setPortFiles([]);
       setPortRootFolder(null);
       setRefGarageFiles([]);
@@ -976,6 +1219,7 @@ export default function App() {
 
   const handleDirectionChange = useCallback((next: ConversionDirection) => {
     setDirection(next);
+    setActiveTab('mapping');
     setExportStatus({ state: 'idle' });
     setProcessError(null);
     setShowAllIssues(false);
@@ -1187,6 +1431,7 @@ export default function App() {
     [reverseSlots]
   );
 
+  const isAutomated = direction === 'automated';
   const isReverse = direction === 'port-to-garage';
   const activeIssues = isReverse ? reverseValidationIssues : validationIssues;
   const activeIncludedCount = isReverse ? includedReverseSlots.length : includedSlots.length;
@@ -1471,7 +1716,7 @@ export default function App() {
       : 2;
 
   return (
-    <div className="min-h-screen bg-[#0b0d11] text-[#e6edf3] flex flex-col">
+    <div className="min-h-screen bg-[#020402] text-[#edf4e9] flex flex-col">
       <Header
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -1481,46 +1726,62 @@ export default function App() {
 
       <main className="w-full max-w-none flex-1 px-6 lg:px-10 py-7 space-y-6">
         {/* Compact Workspace Heading, Mode Toggle & Toolbar */}
-        <section className="flex flex-wrap items-end justify-between gap-4 border-b border-[#1c232f] pb-5">
+        <section className="flex flex-wrap items-end justify-between gap-4 border-b border-[#14220e] pb-5">
           <div className="space-y-3">
             <div>
-              <h1 className="font-display text-2xl font-bold tracking-tight text-[#f0f4f8] sm:text-[28px]">
+              <h1 className="font-display text-2xl font-bold tracking-tight text-[#f2f7ef] sm:text-[28px]">
                 Xbox Cloud Save Converter
               </h1>
-              <p className="mt-1.5 max-w-3xl text-sm text-[#8b96a7]">
-                {isReverse ? (
+              <p className="mt-1.5 max-w-3xl text-sm text-[#8aa081]">
+                {isAutomated ? (
                   <>
-                    Convert port save containers (<span className="font-mono text-[#c6d0dd]">Name~hash/v#</span>) back into Save Garage{' '}
-                    <span className="font-mono text-[#c6d0dd]">editable/000X-Name</span> folders with{' '}
-                    <span className="font-mono text-[#c6d0dd]">0000-Save Game Data</span> and{' '}
-                    <span className="font-mono text-[#c6d0dd]">0001-Save Game Header</span>.
+                    Pull synced Xbox saves and port them straight into your PC port folder.
+                  </>
+                ) : isReverse ? (
+                  <>
+                    Convert port save containers (<span className="font-mono text-[#c7d6bf]">Name~hash/v#</span>) back into Save Garage{' '}
+                    <span className="font-mono text-[#c7d6bf]">editable/000X-Name</span> folders with{' '}
+                    <span className="font-mono text-[#c7d6bf]">0000-Save Game Data</span> and{' '}
+                    <span className="font-mono text-[#c7d6bf]">0001-Save Game Header</span>.
                   </>
                 ) : (
                   <>
                     Convert unpacked Save Garage slot folders into compatible{' '}
-                    <span className="font-mono text-[#c6d0dd]">Name~hash/v#</span> port containers with zero extensions on{' '}
-                    <span className="font-mono text-[#c6d0dd]">0</span> and{' '}
-                    <span className="font-mono text-[#c6d0dd]">1</span>.
+                    <span className="font-mono text-[#c7d6bf]">Name~hash/v#</span> port containers with zero extensions on{' '}
+                    <span className="font-mono text-[#c7d6bf]">0</span> and{' '}
+                    <span className="font-mono text-[#c7d6bf]">1</span>.
                   </>
                 )}
               </p>
             </div>
 
-            {/* Two-Way Conversion Mode Toggle */}
+            {/* Workspace Mode Toggle */}
             <div className="flex flex-wrap items-center gap-4">
               <div
                 role="group"
                 aria-label="Conversion direction"
-                className="inline-flex items-center gap-1 rounded-md border border-[#232a36] bg-[#12161d] p-1"
+                className="inline-flex items-center gap-1 rounded-md border border-[#1e3315] bg-[#080e06] p-1"
               >
                 <button
                   type="button"
-                  aria-pressed={!isReverse}
+                  aria-pressed={isAutomated}
+                  onClick={() => handleDirectionChange('automated')}
+                  className={`inline-flex items-center gap-1.5 rounded px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#84ee12] ${
+                    isAutomated
+                      ? 'bg-[#7be300]/15 text-[#c2fb7c] border border-[#84ee12]/40'
+                      : 'border border-transparent text-[#8aa081] hover:text-[#edf4e9]'
+                  }`}
+                >
+                  Automated
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={direction === 'garage-to-port'}
                   onClick={() => handleDirectionChange('garage-to-port')}
-                  className={`inline-flex items-center gap-1.5 rounded px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
-                    !isReverse
-                      ? 'bg-emerald-500/15 text-emerald-200 border border-emerald-400/40'
-                      : 'border border-transparent text-[#8b96a7] hover:text-[#e6edf3]'
+                  className={`inline-flex items-center gap-1.5 rounded px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#84ee12] ${
+                    direction === 'garage-to-port'
+                      ? 'bg-[#7be300]/15 text-[#c2fb7c] border border-[#84ee12]/40'
+                      : 'border border-transparent text-[#8aa081] hover:text-[#edf4e9]'
                   }`}
                 >
                   Save Garage
@@ -1531,10 +1792,10 @@ export default function App() {
                   type="button"
                   aria-pressed={isReverse}
                   onClick={() => handleDirectionChange('port-to-garage')}
-                  className={`inline-flex items-center gap-1.5 rounded px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                  className={`inline-flex items-center gap-1.5 rounded px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#84ee12] ${
                     isReverse
-                      ? 'bg-emerald-500/15 text-emerald-200 border border-emerald-400/40'
-                      : 'border border-transparent text-[#8b96a7] hover:text-[#e6edf3]'
+                      ? 'bg-[#7be300]/15 text-[#c2fb7c] border border-[#84ee12]/40'
+                      : 'border border-transparent text-[#8aa081] hover:text-[#edf4e9]'
                   }`}
                 >
                   Port
@@ -1543,29 +1804,31 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#7c889b]">
-                {[
-                  { num: 1, label: 'Load sources' },
-                  { num: 2, label: 'Review mapping' },
-                  { num: 3, label: isReverse ? 'Inspect port files' : 'Inspect manifest' },
-                  { num: 4, label: 'Export folder' },
-                ].map((step, idx) => (
-                  <span key={step.num} className="inline-flex items-center gap-2.5">
-                    {idx > 0 && <span aria-hidden="true" className="text-[#3f4b5f]">/</span>}
-                    <span
-                      className={
-                        currentStep === step.num
-                          ? 'text-emerald-300 font-medium'
-                          : currentStep > step.num
-                          ? 'text-[#b7c2d0]'
-                          : 'text-[#6f7b8e]'
-                      }
-                    >
-                      {step.num}. {step.label}
+              {!isAutomated && (
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#768a6e]">
+                  {[
+                    { num: 1, label: 'Load sources' },
+                    { num: 2, label: 'Review mapping' },
+                    { num: 3, label: isReverse ? 'Inspect port files' : 'Inspect manifest' },
+                    { num: 4, label: 'Export folder' },
+                  ].map((step, idx) => (
+                    <span key={step.num} className="inline-flex items-center gap-2.5">
+                      {idx > 0 && <span aria-hidden="true" className="text-[#3f4b5f]">/</span>}
+                      <span
+                        className={
+                          currentStep === step.num
+                            ? 'text-[#9bf731] font-medium'
+                            : currentStep > step.num
+                            ? 'text-[#b7c2d0]'
+                            : 'text-[#6b7e63]'
+                        }
+                      >
+                        {step.num}. {step.label}
+                      </span>
                     </span>
-                  </span>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1573,16 +1836,16 @@ export default function App() {
             <button
               type="button"
               onClick={() => setUpdatesModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#2a3342] bg-[#12161d] px-3.5 py-2 text-xs font-medium text-[#b7c2d0] transition-colors hover:border-[#3e4b60] hover:text-[#f0f4f8] whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#26421a] bg-[#080e06] px-3.5 py-2 text-xs font-medium text-[#b7c2d0] transition-colors hover:border-[#3e4b60] hover:text-[#f2f7ef] whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               Check for Updates
             </button>
-            {hasAnyFilesInActiveMode && (
+            {!isAutomated && hasAnyFilesInActiveMode && (
               <button
                 type="button"
                 onClick={handleResetActiveMode}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#2a3342] bg-[#12161d] px-3.5 py-2 text-xs font-medium text-[#b7c2d0] transition-colors hover:border-[#3e4b60] hover:text-[#f0f4f8] whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#26421a] bg-[#080e06] px-3.5 py-2 text-xs font-medium text-[#b7c2d0] transition-colors hover:border-[#3e4b60] hover:text-[#f2f7ef] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 Reset / New Conversion
@@ -1593,9 +1856,9 @@ export default function App() {
                 type="button"
                 disabled={!canExport}
                 onClick={() => void handleWriteDirect()}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#2f3848] bg-[#181d26] px-3.5 py-2 text-xs font-medium text-[#e6edf3] transition-colors hover:border-[#435066] hover:bg-[#1f2633] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#2f3848] bg-[#0e180a] px-3.5 py-2 text-xs font-medium text-[#edf4e9] transition-colors hover:border-[#44782d] hover:bg-[#16260f] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <FolderOutput className="h-3.5 w-3.5 text-[#9fb0c7]" aria-hidden="true" />
+                <FolderOutput className="h-3.5 w-3.5 text-[#9bb092]" aria-hidden="true" />
                 Write to Folder
               </button>
             )}
@@ -1614,16 +1877,16 @@ export default function App() {
         )}
 
         {exportStatus.state === 'working' && (
-          <div className="rounded-md border border-[#2a3342] bg-[#12161d] px-4 py-3 space-y-2">
-            <div className="flex items-center justify-between text-xs text-[#e6edf3]">
+          <div className="rounded-md border border-[#26421a] bg-[#080e06] px-4 py-3 space-y-2">
+            <div className="flex items-center justify-between text-xs text-[#edf4e9]">
               <span>{exportStatus.message}</span>
-              <span className="font-mono tabular-nums text-emerald-300">
+              <span className="font-mono tabular-nums text-[#9bf731]">
                 {exportStatus.progress}%
               </span>
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1e2531]">
               <div
-                className="h-full bg-emerald-400 transition-transform duration-150 origin-left"
+                className="h-full bg-[#8ef01a] transition-transform duration-150 origin-left"
                 style={{ transform: `scaleX(${Math.max(0.03, exportStatus.progress / 100)})` }}
               />
             </div>
@@ -1633,16 +1896,16 @@ export default function App() {
         {exportStatus.state === 'success' && (
           <div
             role="status"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#64c100]/35 bg-[#7be300]/10 px-4 py-3 text-sm text-[#e3fcc3]"
           >
             <div className="flex items-start gap-2.5">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400 mt-0.5" aria-hidden="true" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#84ee12] mt-0.5" aria-hidden="true" />
               <span>{exportStatus.summary}</span>
             </div>
             <button
               type="button"
               onClick={() => setExportStatus({ state: 'idle' })}
-              className="text-xs font-medium text-emerald-200 hover:text-white underline underline-offset-4 cursor-pointer whitespace-nowrap shrink-0"
+              className="text-xs font-medium text-[#c2fb7c] hover:text-white underline underline-offset-4 cursor-pointer whitespace-nowrap shrink-0"
             >
               Dismiss
             </button>
@@ -1662,7 +1925,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleExportZip()}
-                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-[#041f15] hover:bg-emerald-400 cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#7be300] px-3 py-1.5 text-xs font-semibold text-[#030a01] hover:bg-[#95f522] cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 Download .ZIP instead
@@ -1672,7 +1935,7 @@ export default function App() {
         )}
 
         {/* Active View Content */}
-        {activeTab === 'mapping' && !isReverse && (
+        {activeTab === 'mapping' && isAutomated && (
           <div className="space-y-6">
             <PortDestinationsPanel
               isDesktop={isDesktop}
@@ -1699,25 +1962,74 @@ export default function App() {
               selectedGameId={selectedGameId}
               accounts={xboxAccounts}
               selectedAccountId={selectedXboxAccountId}
+              xboxAccountLabels={xboxAccountLabels}
               xboxAppDetected={xboxAppDetected}
               isScanningAccounts={isScanningXboxAccounts}
               saveGarageDetected={saveGarageDetected}
               saveGaragePath={saveGaragePath}
               activeProfile={activePortProfile}
               portFolderInspection={portFolderInspection}
-              autoRefLabel={autoRefStatus.label}
               manualSourcePath={manualXboxSourcePath}
+              availableSaves={xboxSaves}
+              selectedSaveIds={selectedXboxSaveIds}
+              isLoadingSaves={isLoadingXboxSaves}
+              savesError={xboxSavesError}
+              isDownloadingZip={isDownloadingXboxZip}
+              activeActionSaveId={activeActionSaveId}
+              downloadNotice={xboxDownloadNotice}
               pipelineStatus={xboxPipelineStatus}
               isRunningPipeline={isRunningXboxPipeline}
               pipelineError={xboxPipelineError}
               pipelineResult={xboxPipelineResult}
               onSelectGame={(gameId) => void handleSelectXboxGame(gameId)}
               onSelectAccount={(accountId) => void handleSelectXboxAccount(accountId)}
-              onRefreshAccounts={() => void refreshXboxAccounts()}
+              onSaveAccountLabel={handleSaveXboxAccountLabel}
+              onRefreshAll={() => void handleRefreshAllXbox()}
+              onToggleSave={handleToggleXboxSave}
+              onClearSelectedSaves={handleClearXboxSaves}
               onSelectManualSource={(mode) => void handleSelectManualXboxSource(mode)}
-              onClearManualSource={() => setManualXboxSourcePath(null)}
+              onClearManualSource={() => {
+                setSelectedXboxSaveIds([]);
+                setManualXboxSourcePath(null);
+              }}
               onOpenSaveGarage={(action) => void handleOpenSaveGarage(action)}
-              onRunPipeline={() => void handleRunXboxToPortPipeline()}
+              onDownloadSave={(save) => void downloadXboxSaves([save], save.id)}
+              onDownloadAndPortSave={(save) => void runXboxPortForSaves([save], save.id)}
+              onDownloadSelectedZip={() =>
+                void downloadXboxSaves(
+                  xboxSaves.filter((s) => selectedXboxSaveIds.includes(s.id)),
+                  null
+                )
+              }
+              onRunPipelineSelected={() =>
+                void runXboxPortForSaves(
+                  xboxSaves.filter((s) => selectedXboxSaveIds.includes(s.id)),
+                  null
+                )
+              }
+            />
+          </div>
+        )}
+
+        {activeTab === 'mapping' && direction === 'garage-to-port' && (
+          <div className="space-y-6">
+            <PortDestinationsPanel
+              isDesktop={isDesktop}
+              profiles={portProfiles}
+              activeProfileId={activePortProfileId}
+              inspection={portFolderInspection}
+              isScanning={isScanningPortFolder}
+              autoRefStatus={autoRefStatus}
+              includedSlotCount={includedSlots.length}
+              isExporting={exportStatus.state === 'working'}
+              onSelectProfile={(id) => void handleSelectPortProfile(id)}
+              onAddProfile={handleAddPortProfile}
+              onRenameProfile={handleRenamePortProfile}
+              onRemoveProfile={handleRemovePortProfile}
+              onRescan={handleRescanActivePortProfile}
+              onOpenFolder={handleOpenPortFolder}
+              onBrowseFolder={handleBrowsePortFolder}
+              onPortToActiveProfile={() => void handlePortToActiveProfile()}
             />
 
             <DropZones
@@ -1741,7 +2053,7 @@ export default function App() {
               <section className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                    <span className="font-display font-semibold text-[#e6edf3]">
+                    <span className="font-display font-semibold text-[#edf4e9]">
                       03. Slot Mapping &amp; Validation
                     </span>
                     <span aria-hidden="true" className="text-[#4a5568]">·</span>
@@ -1769,7 +2081,7 @@ export default function App() {
                     {errorCount === 0 && warningCount === 0 && includedSlots.length > 0 && (
                       <>
                         <span aria-hidden="true" className="text-[#4a5568]">·</span>
-                        <span className="inline-flex items-center gap-1 font-medium text-emerald-300">
+                        <span className="inline-flex items-center gap-1 font-medium text-[#9bf731]">
                           <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                           Ready to export
                         </span>
@@ -1780,14 +2092,14 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('tree')}
-                    className="text-xs font-medium text-emerald-300 hover:text-emerald-200 underline underline-offset-4 cursor-pointer whitespace-nowrap shrink-0"
+                    className="text-xs font-medium text-[#9bf731] hover:text-[#c2fb7c] underline underline-offset-4 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     Preview output folder tree
                   </button>
                 </div>
 
                 {activeIssues.length > 0 && (
-                  <div className="rounded-md border border-[#232a36] bg-[#10141b] divide-y divide-[#1c232f]">
+                  <div className="rounded-md border border-[#1e3315] bg-[#10141b] divide-y divide-[#14220e]">
                     {visibleIssues.map((issue) => (
                       <div
                         key={issue.id}
@@ -1799,7 +2111,7 @@ export default function App() {
                           ) : issue.severity === 'warning' ? (
                             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
                           ) : (
-                            <Info className="h-3.5 w-3.5 shrink-0 text-[#8b96a7] mt-0.5" aria-hidden="true" />
+                            <Info className="h-3.5 w-3.5 shrink-0 text-[#8aa081] mt-0.5" aria-hidden="true" />
                           )}
                           <span
                             className={
@@ -1817,7 +2129,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => handleInspectSlot(issue.slotId!)}
-                            className="text-[11px] font-medium text-[#9fb0c7] hover:text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer"
+                            className="text-[11px] font-medium text-[#9bb092] hover:text-[#9bf731] whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             Inspect
                           </button>
@@ -1829,7 +2141,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => setShowAllIssues((v) => !v)}
-                          className="text-xs text-[#9fb0c7] hover:text-[#f0f4f8] cursor-pointer"
+                          className="text-xs text-[#9bb092] hover:text-[#f2f7ef] cursor-pointer"
                         >
                           {showAllIssues
                             ? 'Show fewer checks'
@@ -1881,7 +2193,7 @@ export default function App() {
               <section className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                    <span className="font-display font-semibold text-[#e6edf3]">
+                    <span className="font-display font-semibold text-[#edf4e9]">
                       03. Reverse Slot Mapping &amp; Validation
                     </span>
                     <span aria-hidden="true" className="text-[#4a5568]">·</span>
@@ -1909,7 +2221,7 @@ export default function App() {
                     {errorCount === 0 && warningCount === 0 && includedReverseSlots.length > 0 && (
                       <>
                         <span aria-hidden="true" className="text-[#4a5568]">·</span>
-                        <span className="inline-flex items-center gap-1 font-medium text-emerald-300">
+                        <span className="inline-flex items-center gap-1 font-medium text-[#9bf731]">
                           <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                           Ready to export editable/
                         </span>
@@ -1920,14 +2232,14 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('tree')}
-                    className="text-xs font-medium text-emerald-300 hover:text-emerald-200 underline underline-offset-4 cursor-pointer whitespace-nowrap shrink-0"
+                    className="text-xs font-medium text-[#9bf731] hover:text-[#c2fb7c] underline underline-offset-4 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     Preview editable/ folder tree
                   </button>
                 </div>
 
                 {activeIssues.length > 0 && (
-                  <div className="rounded-md border border-[#232a36] bg-[#10141b] divide-y divide-[#1c232f]">
+                  <div className="rounded-md border border-[#1e3315] bg-[#10141b] divide-y divide-[#14220e]">
                     {visibleIssues.map((issue) => (
                       <div
                         key={issue.id}
@@ -1939,7 +2251,7 @@ export default function App() {
                           ) : issue.severity === 'warning' ? (
                             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
                           ) : (
-                            <Info className="h-3.5 w-3.5 shrink-0 text-[#8b96a7] mt-0.5" aria-hidden="true" />
+                            <Info className="h-3.5 w-3.5 shrink-0 text-[#8aa081] mt-0.5" aria-hidden="true" />
                           )}
                           <span
                             className={
@@ -1957,7 +2269,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => handleReverseInspectSlot(issue.slotId!)}
-                            className="text-[11px] font-medium text-[#9fb0c7] hover:text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer"
+                            className="text-[11px] font-medium text-[#9bb092] hover:text-[#9bf731] whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             Inspect
                           </button>
@@ -1969,7 +2281,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => setShowAllIssues((v) => !v)}
-                          className="text-xs text-[#9fb0c7] hover:text-[#f0f4f8] cursor-pointer"
+                          className="text-xs text-[#9bb092] hover:text-[#f2f7ef] cursor-pointer"
                         >
                           {showAllIssues
                             ? 'Show fewer checks'
@@ -2059,12 +2371,12 @@ export default function App() {
       </main>
 
       <footer className="border-t border-[#1b222d] py-5">
-        <div className="flex w-full max-w-none flex-wrap items-center justify-between gap-4 px-6 lg:px-10 text-xs text-[#6f7b8e]">
+        <div className="flex w-full max-w-none flex-wrap items-center justify-between gap-4 px-6 lg:px-10 text-xs text-[#6b7e63]">
           <span>SaveBridge · All file conversion runs locally on your PC</span>
           <button
             type="button"
             onClick={() => setActiveTab('guide')}
-            className="text-[#8b96a7] hover:text-[#e6edf3] transition-colors cursor-pointer"
+            className="text-[#8aa081] hover:text-[#edf4e9] transition-colors cursor-pointer"
           >
             Format &amp; backup guide
           </button>

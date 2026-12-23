@@ -50,19 +50,19 @@ function TreeBranch({
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
-              className="flex items-center gap-1.5 text-left font-mono font-medium text-[#f0f4f8] cursor-pointer min-w-0"
+              className="flex items-center gap-1.5 text-left font-mono font-medium text-[#f2f7ef] cursor-pointer min-w-0"
             >
               {expanded ? (
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#6f7b8e]" aria-hidden="true" />
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#6b7e63]" aria-hidden="true" />
               ) : (
-                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#6f7b8e]" aria-hidden="true" />
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#6b7e63]" aria-hidden="true" />
               )}
-              <Folder className="h-3.5 w-3.5 shrink-0 text-emerald-400/90" aria-hidden="true" />
+              <Folder className="h-3.5 w-3.5 shrink-0 text-[#84ee12]/90" aria-hidden="true" />
               <span className="truncate">{node.name}/</span>
             </button>
           ) : (
-            <div className="flex items-center gap-2 pl-5 font-mono text-[#e6edf3] min-w-0">
-              <File className="h-3.5 w-3.5 shrink-0 text-[#7c889b]" aria-hidden="true" />
+            <div className="flex items-center gap-2 pl-5 font-mono text-[#edf4e9] min-w-0">
+              <File className="h-3.5 w-3.5 shrink-0 text-[#768a6e]" aria-hidden="true" />
               <span className="truncate font-semibold">{node.name}</span>
               {node.warning && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-sans text-amber-300 shrink-0">
@@ -76,7 +76,7 @@ function TreeBranch({
 
         {!isFolder && (
           <div className="flex items-center gap-3 shrink-0 text-[11px]">
-            <span className="hidden sm:inline text-[#7c889b] truncate max-w-md">
+            <span className="hidden sm:inline text-[#768a6e] truncate max-w-md">
               {node.originLabel}
             </span>
             <span className="font-mono tabular-nums text-[#b7c2d0] w-[76px] text-right">
@@ -114,25 +114,25 @@ export function OutputTreeView({
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1fr_340px] items-start">
       {/* Live Output Directory Tree */}
-      <section className="rounded-lg border border-[#232a36] bg-[#12161d] overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#232a36] px-5 py-3.5">
+      <section className="rounded-lg border border-[#1e3315] bg-[#080e06] overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1e3315] px-5 py-3.5">
           <div>
-            <h2 className="font-display text-base font-semibold text-[#f0f4f8]">
+            <h2 className="font-display text-base font-semibold text-[#f2f7ef]">
               Compatible Output Hierarchy
             </h2>
-            <p className="mt-0.5 text-xs text-[#8b96a7]">
-              Files <span className="font-mono text-[#c6d0dd]">0</span> and{' '}
-              <span className="font-mono text-[#c6d0dd]">1</span> are exported with zero file extensions.
+            <p className="mt-0.5 text-xs text-[#8aa081]">
+              Files <span className="font-mono text-[#c7d6bf]">0</span> and{' '}
+              <span className="font-mono text-[#c7d6bf]">1</span> are exported with zero file extensions.
             </p>
           </div>
-          <div className="font-mono text-xs text-[#9fb0c7] tabular-nums">
+          <div className="font-mono text-xs text-[#9bb092] tabular-nums">
             {includedSlotCount} slot{includedSlotCount === 1 ? '' : 's'} included
           </div>
         </div>
 
         <div className="p-3 min-h-[260px] max-h-[540px] overflow-auto">
           {tree.length === 0 ? (
-            <div className="px-4 py-12 text-center text-sm text-[#8b96a7]">
+            <div className="px-4 py-12 text-center text-sm text-[#8aa081]">
               No included save slots to preview. Upload a Save Garage folder and check at least one slot in the Mapping tab.
             </div>
           ) : (
@@ -142,12 +142,12 @@ export function OutputTreeView({
       </section>
 
       {/* Export Settings & Actions */}
-      <aside className="rounded-lg border border-[#232a36] bg-[#12161d] p-5 space-y-5">
+      <aside className="rounded-lg border border-[#1e3315] bg-[#080e06] p-5 space-y-5">
         <div>
-          <h3 className="font-display text-sm font-semibold text-[#f0f4f8]">
+          <h3 className="font-display text-sm font-semibold text-[#f2f7ef]">
             Export Options
           </h3>
-          <p className="mt-1 text-xs text-[#8b96a7]">
+          <p className="mt-1 text-xs text-[#8aa081]">
             Control how the folder tree and fresh container defaults are packaged.
           </p>
         </div>
@@ -156,7 +156,7 @@ export function OutputTreeView({
           <div>
             <label
               htmlFor="zip-filename"
-              className="block font-medium text-[#c6d0dd] mb-1.5"
+              className="block font-medium text-[#c7d6bf] mb-1.5"
             >
               ZIP archive name
             </label>
@@ -166,21 +166,21 @@ export function OutputTreeView({
               value={options.zipFileName}
               onChange={(e) => onChangeOptions({ zipFileName: e.target.value })}
               placeholder="compatible-save-export"
-              className="w-full rounded-md border border-[#2a3342] bg-[#0f131a] px-3 py-2 font-mono text-xs text-[#f0f4f8] focus:border-emerald-400 focus:outline-none"
+              className="w-full rounded-md border border-[#26421a] bg-[#040803] px-3 py-2 font-mono text-xs text-[#f2f7ef] focus:border-[#84ee12] focus:outline-none"
             />
           </div>
 
-          <div className="space-y-2 border-t border-[#1c232f] pt-4">
+          <div className="space-y-2 border-t border-[#14220e] pt-4">
             <label className="flex items-start gap-2.5 cursor-pointer">
               <input
                 type="checkbox"
                 checked={options.includeRootFolder}
                 onChange={(e) => onChangeOptions({ includeRootFolder: e.target.checked })}
-                className="mt-0.5 h-4 w-4 rounded border-[#394559] bg-[#181d26] accent-emerald-500"
+                className="mt-0.5 h-4 w-4 rounded border-[#394559] bg-[#0e180a] accent-[#7be300]"
               />
               <span>
-                <span className="block font-medium text-[#e6edf3]">Wrap inside root folder</span>
-                <span className="text-[#7c889b]">
+                <span className="block font-medium text-[#edf4e9]">Wrap inside root folder</span>
+                <span className="text-[#768a6e]">
                   Optional container folder (e.g. <span className="font-mono">00000000-0000-0000-0000-...</span>)
                 </span>
               </span>
@@ -193,15 +193,15 @@ export function OutputTreeView({
                 onChange={(e) => onChangeOptions({ rootFolderName: e.target.value })}
                 aria-label="Root wrapper folder name"
                 placeholder="00000000-0000-0000-0000-000000000000"
-                className="w-full rounded-md border border-[#2a3342] bg-[#0f131a] px-3 py-1.5 font-mono text-[11px] text-[#f0f4f8] focus:border-emerald-400 focus:outline-none"
+                className="w-full rounded-md border border-[#26421a] bg-[#040803] px-3 py-1.5 font-mono text-[11px] text-[#f2f7ef] focus:border-[#84ee12] focus:outline-none"
               />
             )}
           </div>
 
-          <div className="border-t border-[#1c232f] pt-4">
+          <div className="border-t border-[#14220e] pt-4">
             <label
               htmlFor="fresh-blobs-mode"
-              className="block font-medium text-[#c6d0dd] mb-1.5"
+              className="block font-medium text-[#c7d6bf] mb-1.5"
             >
               Fresh container <span className="font-mono">blobs</span> (when no reference)
             </label>
@@ -211,18 +211,18 @@ export function OutputTreeView({
               onChange={(e) =>
                 onChangeOptions({ freshBlobsMode: e.target.value as FreshBlobsMode })
               }
-              className="w-full rounded-md border border-[#2a3342] bg-[#0f131a] px-3 py-2 text-xs text-[#f0f4f8] focus:border-emerald-400 focus:outline-none"
+              className="w-full rounded-md border border-[#26421a] bg-[#040803] px-3 py-2 text-xs text-[#f2f7ef] focus:border-[#84ee12] focus:outline-none"
             >
               <option value="empty-file">Create empty blobs file</option>
               <option value="empty-dir">Create empty blobs/ folder</option>
               <option value="omit">Omit blobs when unreferenced</option>
             </select>
-            <p className="mt-1.5 text-[11px] text-[#7c889b]">
+            <p className="mt-1.5 text-[11px] text-[#768a6e]">
               Reference <span className="font-mono">blobs</span> are always preserved untouched regardless of this setting.
             </p>
           </div>
 
-          <div className="border-t border-[#1c232f] pt-4">
+          <div className="border-t border-[#14220e] pt-4">
             <label className="flex items-start gap-2.5 cursor-pointer">
               <input
                 type="checkbox"
@@ -230,11 +230,11 @@ export function OutputTreeView({
                 onChange={(e) =>
                   onChangeOptions({ preserveExtraReferenceFiles: e.target.checked })
                 }
-                className="mt-0.5 h-4 w-4 rounded border-[#394559] bg-[#181d26] accent-emerald-500"
+                className="mt-0.5 h-4 w-4 rounded border-[#394559] bg-[#0e180a] accent-[#7be300]"
               />
               <span>
-                <span className="block font-medium text-[#e6edf3]">Keep extra reference files</span>
-                <span className="text-[#7c889b]">
+                <span className="block font-medium text-[#edf4e9]">Keep extra reference files</span>
+                <span className="text-[#768a6e]">
                   Copy any other files inside the reference <span className="font-mono">v#</span> folder.
                 </span>
               </span>
@@ -251,13 +251,13 @@ export function OutputTreeView({
           </div>
         )}
 
-        <div className="space-y-2.5 border-t border-[#1c232f] pt-4">
+        <div className="space-y-2.5 border-t border-[#14220e] pt-4">
           {activeProfileName && onPortToActiveProfile && (
             <button
               type="button"
               disabled={includedSlotCount === 0 || isExporting}
               onClick={onPortToActiveProfile}
-              className="flex w-full items-center justify-center gap-2 rounded-md bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-[#041f15] transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-[#1c232f] disabled:text-[#667184] cursor-pointer"
+              className="flex w-full items-center justify-center gap-2 rounded-md bg-[#7be300] px-4 py-2.5 text-xs font-semibold text-[#030a01] transition-colors hover:bg-[#95f522] disabled:cursor-not-allowed disabled:bg-[#14220e] disabled:text-[#5f7058] cursor-pointer"
             >
               <FolderOutput className="h-4 w-4" aria-hidden="true" />
               Port to {activeProfileName} (Auto-Backup)
@@ -270,8 +270,8 @@ export function OutputTreeView({
             onClick={onExportZip}
             className={
               activeProfileName && onPortToActiveProfile
-                ? 'flex w-full items-center justify-center gap-2 rounded-md border border-[#2f3848] bg-[#181d26] px-4 py-2.5 text-xs font-medium text-[#e6edf3] transition-colors hover:border-[#435066] hover:bg-[#1f2633] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer'
-                : 'flex w-full items-center justify-center gap-2 rounded-md bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-[#041f15] transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-[#1c232f] disabled:text-[#667184] cursor-pointer'
+                ? 'flex w-full items-center justify-center gap-2 rounded-md border border-[#2f3848] bg-[#0e180a] px-4 py-2.5 text-xs font-medium text-[#edf4e9] transition-colors hover:border-[#44782d] hover:bg-[#16260f] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer'
+                : 'flex w-full items-center justify-center gap-2 rounded-md bg-[#7be300] px-4 py-2.5 text-xs font-semibold text-[#030a01] transition-colors hover:bg-[#95f522] disabled:cursor-not-allowed disabled:bg-[#14220e] disabled:text-[#5f7058] cursor-pointer'
             }
           >
             <Download className="h-4 w-4" aria-hidden="true" />
@@ -282,13 +282,13 @@ export function OutputTreeView({
             type="button"
             disabled={includedSlotCount === 0 || isExporting || !canUseDirectWrite}
             onClick={onWriteDirect}
-            className="flex w-full items-center justify-center gap-2 rounded-md border border-[#2f3848] bg-[#181d26] px-4 py-2.5 text-xs font-medium text-[#e6edf3] transition-colors hover:border-[#435066] hover:bg-[#1f2633] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+            className="flex w-full items-center justify-center gap-2 rounded-md border border-[#2f3848] bg-[#0e180a] px-4 py-2.5 text-xs font-medium text-[#edf4e9] transition-colors hover:border-[#44782d] hover:bg-[#16260f] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
           >
-            <FolderOutput className="h-4 w-4 text-[#9fb0c7]" aria-hidden="true" />
+            <FolderOutput className="h-4 w-4 text-[#9bb092]" aria-hidden="true" />
             Write Directly to Folder
           </button>
 
-          <p className="text-[11px] leading-relaxed text-[#7c889b]">
+          <p className="text-[11px] leading-relaxed text-[#768a6e]">
             {canUseDirectWrite
               ? 'Direct folder writing requires Chromium permissions and may be restricted inside embedded frames. If blocked, download the .ZIP archive, extract it, and copy the folders into your port save directory.'
               : 'Your browser does not support direct folder writing (File System Access API). Use Download Compatible Folder (.ZIP), then extract before copying over your save folder.'}

@@ -248,23 +248,23 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl rounded-lg border border-[#232a36] bg-[#12161d] text-[#e6edf3] overflow-hidden">
+      <div className="w-full max-w-2xl rounded-lg border border-[#1e3315] bg-[#080e06] text-[#edf4e9] overflow-hidden">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 border-b border-[#232a36] px-5 py-4">
+        <div className="flex items-start justify-between gap-4 border-b border-[#1e3315] px-5 py-4">
           <div>
-            <h2 id="updates-dialog-title" className="font-display text-base font-semibold text-[#f0f4f8]">
+            <h2 id="updates-dialog-title" className="font-display text-base font-semibold text-[#f2f7ef]">
               Updates &amp; Local Backups
             </h2>
-            <p className="mt-0.5 text-xs text-[#8b96a7]">
-              Save-Bridge-VI <span className="font-mono text-[#c6d0dd]">{displayVersion}</span> ·{' '}
-              <span className="font-mono text-[#c6d0dd]">{GITHUB_REPO}</span>
+            <p className="mt-0.5 text-xs text-[#8aa081]">
+              Save-Bridge-VI <span className="font-mono text-[#c7d6bf]">{displayVersion}</span> ·{' '}
+              <span className="font-mono text-[#c7d6bf]">{GITHUB_REPO}</span>
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close updates dialog"
-            className="rounded p-1.5 text-[#8b96a7] transition-colors hover:bg-[#1e2531] hover:text-[#f0f4f8] cursor-pointer"
+            className="rounded p-1.5 text-[#8aa081] transition-colors hover:bg-[#1e2531] hover:text-[#f2f7ef] cursor-pointer"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -276,18 +276,18 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="font-display text-sm font-semibold text-[#f0f4f8]">
+                <h3 className="font-display text-sm font-semibold text-[#f2f7ef]">
                   GitHub Releases Updater
                 </h3>
-                <p className="mt-0.5 text-xs text-[#8b96a7]">
-                  Updates replace the running executable in place and keep all backups and config inside <span className="font-mono text-[#c6d0dd]">%LOCALAPPDATA%\SaveBridgeVI\</span> intact.
+                <p className="mt-0.5 text-xs text-[#8aa081]">
+                  Updates replace the running executable in place and keep all backups and config inside <span className="font-mono text-[#c7d6bf]">%LOCALAPPDATA%\SaveBridgeVI\</span> intact.
                 </p>
               </div>
               <button
                 type="button"
                 disabled={checkState === 'checking' || Boolean(installProgress && installProgress.phase !== 'done')}
                 onClick={() => void handleCheckForUpdates()}
-                className="inline-flex items-center gap-2 rounded-md bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-[#041f15] transition-colors hover:bg-emerald-400 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 rounded-md bg-[#7be300] px-3.5 py-2 text-xs font-semibold text-[#030a01] transition-colors hover:bg-[#95f522] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${checkState === 'checking' ? 'animate-spin' : ''}`}
@@ -298,24 +298,24 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
             </div>
 
             {/* Build Badge & Diagnostic Readout */}
-            <div className="rounded-md border border-[#232a36] bg-[#0f131a] px-3.5 py-2.5 text-[11px] space-y-1.5">
+            <div className="rounded-md border border-[#1e3315] bg-[#040803] px-3.5 py-2.5 text-[11px] space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[#8b96a7]">Running version:</span>
-                <span className="font-mono font-semibold text-emerald-300">
+                <span className="text-[#8aa081]">Running version:</span>
+                <span className="font-mono font-semibold text-[#9bf731]">
                   {displayVersion}
                   {desktop && appInfo ? ' (installed)' : ''}
                 </span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[#8b96a7]">Latest GitHub release:</span>
-                <span className="font-mono text-[#e6edf3]">{displayLatestRelease}</span>
+                <span className="text-[#8aa081]">Latest GitHub release:</span>
+                <span className="font-mono text-[#edf4e9]">{displayLatestRelease}</span>
               </div>
               <div className="flex flex-col gap-0.5">
-                <span className="text-[#8b96a7]">Executable path:</span>
-                <span className="font-mono text-[#c6d0dd] break-all">{displayExecPath}</span>
+                <span className="text-[#8aa081]">Executable path:</span>
+                <span className="font-mono text-[#c7d6bf] break-all">{displayExecPath}</span>
               </div>
               {lastInstalledMismatch && (
-                <div className="flex items-start gap-1.5 pt-1.5 border-t border-[#1c232f] text-amber-200">
+                <div className="flex items-start gap-1.5 pt-1.5 border-t border-[#14220e] text-amber-200">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
                   <span>
                     Last update to <span className="font-mono">{appInfo?.lastInstalledTag}</span> reported a swap failure while running <span className="font-mono">{appInfo?.version}</span>
@@ -344,8 +344,8 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
             )}
 
             {updateResult && updateResult.ok && !updateResult.hasUpdate && (
-              <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-100">
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+              <div className="flex items-center gap-2 rounded-md border border-[#64c100]/30 bg-[#7be300]/10 px-4 py-3 text-xs text-[#e3fcc3]">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-[#84ee12]" aria-hidden="true" />
                 <span>
                   You&apos;re up to date ({updateResult.currentVersion}
                   {updateResult.latestVersion ? `, latest release: ${updateResult.latestVersion}` : ''}).
@@ -354,17 +354,17 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
             )}
 
             {updateResult && updateResult.ok && updateResult.hasUpdate && (
-              <div className="space-y-3 rounded-md border border-emerald-500/35 bg-[#0f131a] p-4">
+              <div className="space-y-3 rounded-md border border-[#64c100]/35 bg-[#040803] p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <div className="text-sm font-semibold text-emerald-300">
+                    <div className="text-sm font-semibold text-[#9bf731]">
                       Update available: {updateResult.latestVersion}
                     </div>
-                    <p className="mt-1 text-xs text-[#9fb0c7]">
+                    <p className="mt-1 text-xs text-[#9bb092]">
                       Current version: <span className="font-mono">{updateResult.currentVersion}</span>
                       {updateResult.asset && (
                         <>
-                          {' '}· Asset: <span className="font-mono text-[#e6edf3]">{updateResult.asset.name}</span>{' '}
+                          {' '}· Asset: <span className="font-mono text-[#edf4e9]">{updateResult.asset.name}</span>{' '}
                           (<span className="font-mono tabular-nums">{formatBytes(updateResult.asset.size)}</span>)
                         </>
                       )}
@@ -376,7 +376,7 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
                       type="button"
                       disabled={Boolean(installProgress && installProgress.phase !== 'done')}
                       onClick={() => void handleInstallUpdate()}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-[#041f15] transition-colors hover:bg-emerald-400 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-md bg-[#7be300] px-3.5 py-2 text-xs font-semibold text-[#030a01] transition-colors hover:bg-[#95f522] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Download className="h-3.5 w-3.5" aria-hidden="true" />
                       Download &amp; Install
@@ -386,7 +386,7 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
                       href={updateResult.asset?.downloadUrl || updateResult.releaseUrl || RELEASES_PAGE_URL}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-[#041f15] transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 rounded-md bg-[#7be300] px-3.5 py-2 text-xs font-semibold text-[#030a01] transition-colors hover:bg-[#95f522] whitespace-nowrap shrink-0"
                     >
                       <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                       {updateResult.asset ? 'Download from GitHub' : 'Open Release Page'}
@@ -401,23 +401,23 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
                   </div>
                 )}
 
-                <p className="text-[11px] text-[#7c889b]">
-                  Backups and settings inside <span className="font-mono text-[#c6d0dd]">{displayDataDir}</span> will be preserved.
+                <p className="text-[11px] text-[#768a6e]">
+                  Backups and settings inside <span className="font-mono text-[#c7d6bf]">{displayDataDir}</span> will be preserved.
                 </p>
               </div>
             )}
 
             {installProgress && (
-              <div className="space-y-2 rounded-md border border-[#2a3342] bg-[#0f131a] p-3.5">
-                <div className="flex items-center justify-between text-xs text-[#e6edf3]">
+              <div className="space-y-2 rounded-md border border-[#26421a] bg-[#040803] p-3.5">
+                <div className="flex items-center justify-between text-xs text-[#edf4e9]">
                   <span>{installProgress.message}</span>
-                  <span className="font-mono tabular-nums text-emerald-300">
+                  <span className="font-mono tabular-nums text-[#9bf731]">
                     {installProgress.progress}%
                   </span>
                 </div>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1e2531]">
                   <div
-                    className="h-full origin-left bg-emerald-400 transition-transform duration-150"
+                    className="h-full origin-left bg-[#8ef01a] transition-transform duration-150"
                     style={{ transform: `scaleX(${Math.max(0.03, installProgress.progress / 100)})` }}
                   />
                 </div>
@@ -433,13 +433,13 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
           </section>
 
           {/* LocalAppData Backups & Settings */}
-          <section className="space-y-3 border-t border-[#1c232f] pt-5">
+          <section className="space-y-3 border-t border-[#14220e] pt-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="font-display text-sm font-semibold text-[#f0f4f8]">
+                <h3 className="font-display text-sm font-semibold text-[#f2f7ef]">
                   Backups, Config &amp; Logs
                 </h3>
-                <p className="mt-0.5 font-mono text-[11px] text-[#8b96a7] break-all">
+                <p className="mt-0.5 font-mono text-[11px] text-[#8aa081] break-all">
                   {displayBackupsDir}
                 </p>
               </div>
@@ -448,13 +448,13 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
                 <button
                   type="button"
                   onClick={() => void handleOpenBackups()}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[#2f3848] bg-[#181d26] px-3 py-1.5 text-xs font-medium text-[#e6edf3] transition-colors hover:border-[#435066] hover:bg-[#1f2633] whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#2f3848] bg-[#0e180a] px-3 py-1.5 text-xs font-medium text-[#edf4e9] transition-colors hover:border-[#44782d] hover:bg-[#16260f] whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <FolderOpen className="h-3.5 w-3.5 text-[#9fb0c7]" aria-hidden="true" />
+                  <FolderOpen className="h-3.5 w-3.5 text-[#9bb092]" aria-hidden="true" />
                   Open Backups Folder
                 </button>
               ) : (
-                <span className="text-[11px] text-[#7c889b]">
+                <span className="text-[11px] text-[#768a6e]">
                   Desktop app only
                 </span>
               )}
@@ -467,31 +467,31 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
                     type="checkbox"
                     checked={config.auto_backup}
                     onChange={() => void handleToggleAutoBackup()}
-                    className="mt-0.5 h-4 w-4 rounded border-[#394559] bg-[#181d26] accent-emerald-500"
+                    className="mt-0.5 h-4 w-4 rounded border-[#394559] bg-[#0e180a] accent-[#7be300]"
                   />
                   <span>
-                    <span className="block font-medium text-[#e6edf3]">
+                    <span className="block font-medium text-[#edf4e9]">
                       Auto-save export backups to <span className="font-mono">%LOCALAPPDATA%\SaveBridgeVI\backups</span>
                     </span>
-                    <span className="text-[#7c889b]">
+                    <span className="text-[#768a6e]">
                       Stores a timestamped copy of every exported ZIP archive alongside <span className="font-mono">config.json</span> and <span className="font-mono">save_bridge.log</span>.
                     </span>
                   </span>
                 </label>
 
                 {backups.length > 0 ? (
-                  <div className="rounded-md border border-[#232a36] bg-[#0f131a] overflow-hidden">
-                    <div className="border-b border-[#1c232f] px-3.5 py-2 text-[11px] font-medium text-[#8b96a7]">
+                  <div className="rounded-md border border-[#1e3315] bg-[#040803] overflow-hidden">
+                    <div className="border-b border-[#14220e] px-3.5 py-2 text-[11px] font-medium text-[#8aa081]">
                       Saved backups ({backups.length})
                     </div>
-                    <ul className="max-h-40 overflow-y-auto divide-y divide-[#1c232f] text-[11px] font-mono">
+                    <ul className="max-h-40 overflow-y-auto divide-y divide-[#14220e] text-[11px] font-mono">
                       {backups.map((b) => (
                         <li
                           key={b.name}
                           className="flex items-center justify-between gap-3 px-3.5 py-2"
                         >
-                          <span className="text-[#e6edf3] truncate">{b.name}</span>
-                          <span className="text-[#7c889b] tabular-nums shrink-0">
+                          <span className="text-[#edf4e9] truncate">{b.name}</span>
+                          <span className="text-[#768a6e] tabular-nums shrink-0">
                             {formatBytes(b.size)}
                           </span>
                         </li>
@@ -499,14 +499,14 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
                     </ul>
                   </div>
                 ) : (
-                  <p className="text-xs text-[#7c889b]">
+                  <p className="text-xs text-[#768a6e]">
                     No backups saved yet. Export a ZIP archive to create your first automatic backup.
                   </p>
                 )}
               </>
             ) : (
-              <p className="text-xs text-[#7c889b]">
-                In the installed Windows desktop app (<span className="font-mono text-[#c6d0dd]">SaveBridgeVI-Setup.exe</span>), backups, <span className="font-mono text-[#c6d0dd]">config.json</span>, and <span className="font-mono text-[#c6d0dd]">save_bridge.log</span> are stored inside <span className="font-mono text-[#c6d0dd]">%LOCALAPPDATA%\SaveBridgeVI\</span> and never wiped during updates.
+              <p className="text-xs text-[#768a6e]">
+                In the installed Windows desktop app (<span className="font-mono text-[#c7d6bf]">SaveBridgeVI-Setup.exe</span>), backups, <span className="font-mono text-[#c7d6bf]">config.json</span>, and <span className="font-mono text-[#c7d6bf]">save_bridge.log</span> are stored inside <span className="font-mono text-[#c7d6bf]">%LOCALAPPDATA%\SaveBridgeVI\</span> and never wiped during updates.
               </p>
             )}
           </section>

@@ -39,6 +39,7 @@ interface XboxCloudImportPanelProps {
   portFolderInspection: PortFolderInspection | null;
   manualSourcePath: string | null;
   availableSaves: XboxSaveItem[];
+  searchedPaths: string[];
   selectedSaveIds: string[];
   isLoadingSaves: boolean;
   savesError: string | null;
@@ -86,6 +87,7 @@ export function XboxCloudImportPanel({
   portFolderInspection,
   manualSourcePath,
   availableSaves,
+  searchedPaths,
   selectedSaveIds,
   isLoadingSaves,
   savesError,
@@ -155,15 +157,60 @@ export function XboxCloudImportPanel({
       {/* Header with user's glowing Xbox Wire emblem */}
       <div className="relative flex flex-wrap items-center justify-between gap-4 border-b border-[#182b10] px-5 py-4">
         <div className="flex items-center gap-3.5 min-w-0">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#294d18] bg-black p-0.5">
-            <img
-              src="/assets/xbox-wire-emblem.png"
-              alt="Xbox"
-              width={546}
-              height={546}
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-contain"
-            />
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[#294d18] bg-black p-1.5 shadow-[inset_0_0_14px_rgba(123,227,0,0.22)]">
+            <svg
+              viewBox="0 0 64 64"
+              className="h-full w-full"
+              role="img"
+              aria-label="Xbox"
+              fill="none"
+            >
+              <defs>
+                <radialGradient id="xbGlow" cx="50%" cy="62%" r="58%">
+                  <stop offset="0%" stopColor="#9cff2e" stopOpacity="0.95" />
+                  <stop offset="52%" stopColor="#3c8a00" stopOpacity="0.55" />
+                  <stop offset="100%" stopColor="#091a03" stopOpacity="0.95" />
+                </radialGradient>
+                <linearGradient id="xbRim" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#c6ff6b" />
+                  <stop offset="45%" stopColor="#7be300" />
+                  <stop offset="100%" stopColor="#2e6b00" />
+                </linearGradient>
+                <clipPath id="xbSphere">
+                  <circle cx="32" cy="32" r="24" />
+                </clipPath>
+              </defs>
+              <circle cx="32" cy="32" r="24" fill="url(#xbGlow)" stroke="url(#xbRim)" strokeWidth="2.2" />
+              <g clipPath="url(#xbSphere)">
+                <path
+                  d="M17 11.5C22.5 14 27.6 17.6 32 22.1C36.4 17.6 41.5 14 47 11.5"
+                  stroke="#040803"
+                  strokeWidth="6.2"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M11 49.5C16.2 38.2 22.7 28.8 32 22.1C41.3 28.8 47.8 38.2 53 49.5"
+                  stroke="#040803"
+                  strokeWidth="6.4"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M17 11.5C22.5 14 27.6 17.6 32 22.1C36.4 17.6 41.5 14 47 11.5"
+                  stroke="#b6ff4f"
+                  strokeWidth="0.9"
+                  strokeOpacity="0.55"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M19.5 14.5C24.5 16.5 28.6 19.6 32 23.6C35.4 19.6 39.5 16.5 44.5 14.5"
+                  stroke="#d5ff8f"
+                  strokeWidth="0.8"
+                  strokeOpacity="0.35"
+                  fill="none"
+                />
+              </g>
+              <circle cx="32" cy="32" r="24" stroke="#b9ff59" strokeOpacity="0.45" strokeWidth="1" />
+            </svg>
           </div>
           <div className="min-w-0">
             <h2 className="font-display text-base font-bold tracking-tight text-[#f2f7ef]">
@@ -378,6 +425,11 @@ export function XboxCloudImportPanel({
         ) : availableSaves.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-[#26421a] bg-[#030602] px-4 py-8 text-center">
             <p className="text-sm text-[#c7d6bf]">No Xbox saves found yet.</p>
+            {searchedPaths.length > 0 && (
+              <p className="max-w-2xl truncate font-mono text-[11px] text-[#6b7e63]" title={searchedPaths.join('\n')}>
+                Searched: {searchedPaths.join(' · ')}
+              </p>
+            )}
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
@@ -394,6 +446,14 @@ export function XboxCloudImportPanel({
               >
                 <FileArchive className="h-3.5 w-3.5 text-[#84ee12]" aria-hidden="true" />
                 Browse ZIP
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenSaveGarage('open')}
+                className="inline-flex items-center gap-2 rounded-md border border-[#2a491c] bg-[#0d1709] px-4 py-2 text-xs font-medium text-[#9bb092] hover:border-[#44782d] hover:text-white cursor-pointer"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                Open Save Garage
               </button>
             </div>
           </div>
@@ -490,12 +550,21 @@ export function XboxCloudImportPanel({
               })}
             </div>
 
-            {/* Batch Action Bar — only shown when 2+ saves are checked */}
-            {checkedCount >= 2 && (
+            {/* Selected Save Action Bar */}
+            {checkedCount >= 1 && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#35611a] bg-[#0e1f07] px-4 py-2.5">
-                <span className="text-xs font-medium text-[#e3fcc3] tabular-nums">
-                  {checkedCount} saves selected
-                </span>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-medium text-[#e3fcc3] tabular-nums">
+                    {checkedCount === 1
+                      ? checkedSaves[0].name
+                      : `${checkedCount} saves selected`}
+                  </span>
+                  {!canPort && (
+                    <span className="text-[#8aa081]">
+                      · Pick a PC Port folder above to port
+                    </span>
+                  )}
+                </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -504,7 +573,7 @@ export function XboxCloudImportPanel({
                     className="inline-flex items-center gap-1.5 rounded-md border border-[#35611a] bg-[#13290a] px-3 py-1.5 text-xs font-medium text-[#e3fcc3] hover:border-[#84ee12] cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     <Download className="h-3.5 w-3.5 text-[#84ee12]" aria-hidden="true" />
-                    Download ({checkedCount})
+                    {checkedCount === 1 ? 'Download' : `Download (${checkedCount})`}
                   </button>
                   <button
                     type="button"
@@ -513,7 +582,9 @@ export function XboxCloudImportPanel({
                     className="inline-flex items-center gap-1.5 rounded-md bg-[#7be300] px-3 py-1.5 text-xs font-bold text-[#030a01] hover:bg-[#95f522] cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    Download &amp; Port ({checkedCount})
+                    {checkedCount === 1
+                      ? 'Download & Port'
+                      : `Download & Port (${checkedCount})`}
                   </button>
                 </div>
               </div>

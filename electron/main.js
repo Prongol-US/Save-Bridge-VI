@@ -1,7 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -13,7 +12,6 @@ const __dirname = path.dirname(__filename);
 
 const APP_NAME = 'Save-Bridge-VI';
 const GITHUB_REPO = 'Prongol-US/Save-Bridge-VI';
-const RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 
 const BUILD_META_FILE = path.join(__dirname, 'build-meta.json');
 
@@ -59,65 +57,6 @@ function getVersionSource() {
 
 function getRunningExecutablePath() {
   return process.execPath;
-}
-
-function extractAssetVersion(name) {
-  const m = /(?:^|[-_.\s])v?(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|pre)\.?[0-9A-Za-z]*)?)(?=$|[-_.\s])/i.exec(
-    String(name || '')
-  );
-  return m ? stripVersionPrefix(m[1]) : null;
-}
-
-function compareVersions(aTag, bTag) {
-  const a = parseVersion(aTag);
-  const b = parseVersion(bTag);
-  const maxLen = Math.max(a.length, b.length);
-  for (let i = 0; i < maxLen; i++) {
-    const av = a[i] ?? 0;
-    const bv = b[i] ?? 0;
-    if (av !== bv) return av > bv ? 1 : -1;
-  }
-  return 0;
-}
-
-function getLastSwapFailure() {
-  try {
-    if (!fs.existsSync(LOG_FILE)) return { failed: false, message: null };
-    const stat = fs.statSync(LOG_FILE);
-    const readSize = Math.min(stat.size, 16 * 1024);
-    const fd = fs.openSync(LOG_FILE, 'r');
-    const buf = Buffer.alloc(readSize);
-    fs.readSync(fd, buf, 0, readSize, Math.max(0, stat.size - readSize));
-    fs.closeSync(fd);
-    const lines = buf.toString('utf-8').split(/\r?\n/).filter(Boolean);
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i];
-      if (!line.includes('[updater]')) continue;
-      if (/\bERROR\b|failed to copy|verification failed|relaunch failed/i.test(line)) {
-        return { failed: true, message: line.replace(/^.*?\[updater\]\s*/, '').trim() };
-      }
-      if (/Swap OK|Relaunched OK/i.test(line)) {
-        return { failed: false, message: null };
-      }
-    }
-  } catch {
-    // Ignore log read errors
-  }
-  return { failed: false, message: null };
-}
-
-function reconcileLastInstalledTag() {
-  const cfg = loadConfig();
-  if (!cfg.lastInstalledTag) return cfg;
-  const currentRaw = getRawAppVersion();
-  if (currentRaw && !isNewerVersion(cfg.lastInstalledTag, currentRaw)) {
-    const next = saveConfig({ lastInstalledTag: null });
-    log(
-      `Cleared stale lastInstalledTag=${cfg.lastInstalledTag} (running version ${getAppVersionTag()} is up to date)`
-    );
-    return next;
-  }
-  return cfg;
 }
 
 // All user data, backups, config, logs, and tools live in %LOCALAPPDATA%\SaveBridgeVI
@@ -316,202 +255,6 @@ function saveConfig(patch) {
 function sanitizeFileName(name, fallback = 'export') {
   const base = path.basename(String(name || fallback)).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
   return base || fallback;
-}
-
-function parseVersion(tag) {
-  const clean = stripVersionPrefix(tag).split('-')[0].trim();
-  const parts = clean
-    .split('.')
-    .map((p) => Number.parseInt(p, 10))
-    .filter((n) => Number.isFinite(n) && n >= 0);
-  return parts.length > 0 ? parts : [0];
-}
-
-function isNewerVersion(latestTag, currentTag) {
-  const a = parseVersion(latestTag);
-  const b = parseVersion(currentTag);
-  const maxLen = Math.max(a.length, b.length);
-  for (let i = 0; i < maxLen; i++) {
-    const av = a[i] ?? 0;
-    const bv = b[i] ?? 0;
-    if (av !== bv) return av > bv;
-  }
-  return false;
-}
-
-function isAllowedGitHubUrl(rawUrl) {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    return (
-      host === 'github.com' ||
-      host === 'api.github.com' ||
-      host.endsWith('.githubusercontent.com')
-    );
-  } catch {
-    return false;
-  }
-}
-
-function httpsRequestBuffer(url, redirectsLeft = 5) {
-  return new Promise((resolve, reject) => {
-    if (!isAllowedGitHubUrl(url)) {
-      reject(new Error('Refused non-GitHub HTTPS URL.'));
-      return;
-    }
-    const req = https.get(
-      url,
-      {
-        headers: {
-          'User-Agent': `${APP_NAME}/${getAppVersionTag() || 'unknown'}`,
-          Accept: 'application/vnd.github+json',
-        },
-        timeout: 15000,
-      },
-      (res) => {
-        const status = res.statusCode || 0;
-        if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
-          res.resume();
-          if (redirectsLeft <= 0) {
-            reject(new Error('Too many redirects while contacting GitHub.'));
-            return;
-          }
-          resolve(httpsRequestBuffer(res.headers.location, redirectsLeft - 1));
-          return;
-        }
-        if (status < 200 || status >= 300) {
-          res.resume();
-          reject(new Error(`GitHub returned HTTP ${status}.`));
-          return;
-        }
-        const chunks = [];
-        res.on('data', (chunk) => chunks.push(chunk));
-        res.on('end', () => resolve(Buffer.concat(chunks)));
-        res.on('error', reject);
-      }
-    );
-    req.on('timeout', () => {
-      req.destroy(new Error('Request to GitHub timed out.'));
-    });
-    req.on('error', reject);
-  });
-}
-
-function downloadFileWithRedirects(url, destPath, onProgress, redirectsLeft = 6) {
-  return new Promise((resolve, reject) => {
-    if (!isAllowedGitHubUrl(url)) {
-      reject(new Error('Blocked download URL outside GitHub release hosts.'));
-      return;
-    }
-    const req = https.get(
-      url,
-      {
-        headers: {
-          'User-Agent': `${APP_NAME}/${getAppVersionTag() || 'unknown'}`,
-        },
-        timeout: 60000,
-      },
-      (res) => {
-        const status = res.statusCode || 0;
-        if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
-          res.resume();
-          if (redirectsLeft <= 0) {
-            reject(new Error('Too many redirects while downloading update.'));
-            return;
-          }
-          resolve(downloadFileWithRedirects(res.headers.location, destPath, onProgress, redirectsLeft - 1));
-          return;
-        }
-        if (status < 200 || status >= 300) {
-          res.resume();
-          reject(new Error(`Download failed with HTTP ${status}.`));
-          return;
-        }
-        const total = Number.parseInt(String(res.headers['content-length'] || '0'), 10) || 0;
-        let downloaded = 0;
-        const out = fs.createWriteStream(destPath);
-        res.on('data', (chunk) => {
-          downloaded += chunk.length;
-          if (total > 0) {
-            onProgress(Math.min(99, Math.round((downloaded / total) * 100)));
-          }
-        });
-        res.pipe(out);
-        out.on('finish', () => {
-          out.close(() => {
-            onProgress(100);
-            resolve(destPath);
-          });
-        });
-        out.on('error', (err) => {
-          fs.rmSync(destPath, { force: true });
-          reject(err);
-        });
-      }
-    );
-    req.on('timeout', () => {
-      req.destroy(new Error('Update download timed out.'));
-    });
-    req.on('error', reject);
-  });
-}
-
-function pickBestReleaseAsset(assets, opts = {}) {
-  if (!Array.isArray(assets) || assets.length === 0) {
-    return { asset: null, assetWarning: 'This GitHub release has no downloadable assets.' };
-  }
-
-  const latestRaw = stripVersionPrefix(opts.latestTag || '');
-  const currentRaw = stripVersionPrefix(opts.currentTag || '');
-
-  const exactMatch = [];
-  const unversioned = [];
-  const mismatched = [];
-
-  for (const a of assets) {
-    const name = String(a?.name || '').trim();
-    const lower = name.toLowerCase();
-    // Strictly accept Windows Setup installer executables only
-    if (!lower.endsWith('.exe') || !lower.includes('setup') || lower.includes('portable')) continue;
-    const embeddedVer = extractAssetVersion(name);
-    if (embeddedVer) {
-      if (latestRaw && compareVersions(embeddedVer, latestRaw) === 0) {
-        exactMatch.push(a);
-      } else {
-        mismatched.push(a);
-      }
-    } else if (currentRaw && latestRaw && compareVersions(currentRaw, latestRaw) !== 0 && lower.includes(currentRaw.toLowerCase())) {
-      mismatched.push(a);
-    } else {
-      unversioned.push(a);
-    }
-  }
-
-  const isExactSetupName = (a) => String(a?.name || '').trim().toLowerCase() === 'savebridgevi-setup.exe';
-  const chosen =
-    exactMatch.find(isExactSetupName) ||
-    exactMatch[0] ||
-    unversioned.find(isExactSetupName) ||
-    unversioned[0] ||
-    null;
-
-  if (chosen) {
-    return { asset: chosen, assetWarning: null };
-  }
-
-  if (mismatched.length > 0) {
-    const names = mismatched.map((a) => String(a?.name || '')).filter(Boolean).join(', ');
-    return {
-      asset: null,
-      assetWarning: `Release ${latestRaw ? `v${latestRaw}` : ''} only contains mismatched installer asset(s): ${names}. Refusing to download an older version.`,
-    };
-  }
-
-  return {
-    asset: null,
-    assetWarning: `No compatible SaveBridgeVI-Setup.exe installer was found on release ${latestRaw ? `v${latestRaw}` : ''}.`,
-  };
 }
 
 function listBackups() {
@@ -1018,11 +761,25 @@ const SAVE_GARAGE_RELEASES_URL = 'https://github.com/NotHGM/save-garage/releases
 
 const SENSITIVE_FILE_RE = /(token|cookie|secret|password|credential|oauth|auth|session|jwt|refresh)/i;
 
-function getPackagesRootDir() {
+function getPackagesRootDirs() {
+  const candidates = [];
   const localAppData = process.env.LOCALAPPDATA || '';
-  if (!localAppData) return null;
-  const pkgRoot = path.join(localAppData, 'Packages');
-  return fs.existsSync(pkgRoot) ? pkgRoot : null;
+  if (localAppData) {
+    candidates.push(path.join(localAppData, 'Packages'));
+  }
+  const homePackages = path.join(os.homedir(), 'AppData', 'Local', 'Packages');
+  candidates.push(homePackages);
+
+  const seen = new Set();
+  const out = [];
+  for (const dir of candidates) {
+    if (!dir) continue;
+    const key = path.resolve(dir).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(dir);
+  }
+  return out;
 }
 
 function findInstalledSaveGarage(cfgPath) {
@@ -1149,13 +906,24 @@ function discoverXboxAccounts() {
   const hints = Array.isArray(activeGame?.packageHints)
     ? activeGame.packageHints.map((h) => h.toLowerCase())
     : [];
-  const pkgRoot = getPackagesRootDir();
+  const pkgRoots = getPackagesRootDirs();
   const accountMap = new Map();
   const gamertagByXuid = new Map();
   const containers = [];
+  const searchedPaths = [];
+  const seenContainerPaths = new Set();
   let xboxAppDetected = false;
 
-  if (pkgRoot) {
+  const pushSearched = (p) => {
+    if (p && !searchedPaths.includes(p)) {
+      searchedPaths.push(p);
+    }
+  };
+
+  for (const pkgRoot of pkgRoots) {
+    pushSearched(`${pkgRoot}\\*\\SystemAppData\\wgs`);
+    if (!fs.existsSync(pkgRoot)) continue;
+
     let packages = [];
     try {
       packages = fs.readdirSync(pkgRoot, { withFileTypes: true }).filter((d) => d.isDirectory());
@@ -1198,69 +966,143 @@ function discoverXboxAccounts() {
         }
       }
 
-      // Inspect SystemAppData\wgs\ folders (read-only) — include ALL non-empty subfolders,
-      // not only strict 16-hex/numeric XUID names, so Windows WGS variants like UUIDs or "t" are selectable.
-      const wgsDir = path.join(pkgRoot, pkgName, 'SystemAppData', 'wgs');
-      if (!fs.existsSync(wgsDir)) continue;
-      let wgsEntries = [];
-      try {
-        wgsEntries = fs.readdirSync(wgsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
-      } catch {
-        continue;
-      }
-
+      // Inspect both SystemAppData\wgs and SystemAppData\xgs (read-only) — include ALL non-empty subfolders
+      // AND direct files inside wgs/xgs so no Windows Xbox save variant is skipped.
       const shortPkgName = pkgName.split('_')[0] || pkgName;
+      for (const storeSub of ['wgs', 'xgs']) {
+        const storeDir = path.join(pkgRoot, pkgName, 'SystemAppData', storeSub);
+        if (!fs.existsSync(storeDir)) continue;
+        let entries = [];
+        try {
+          entries = fs.readdirSync(storeDir, { withFileTypes: true });
+        } catch {
+          continue;
+        }
 
-      for (const entry of wgsEntries) {
-        const folderName = entry.name.trim();
-        if (!folderName) continue;
-        const fullWgsPath = path.join(wgsDir, folderName);
-        const stats = inspectWgsContainerStats(fullWgsPath);
-        if (stats.fileCount <= 0) continue;
+        let hasDirectSaveFiles = false;
+        let directNewestMs = 0;
+        let directFileCount = 0;
 
-        const isHintMatch = hints.some((hint) => fullWgsPath.toLowerCase().includes(hint));
-        const xuidPrefix = folderName.includes('_') ? folderName.split('_')[0] : folderName;
-        const hasLikelyAccountId = isLikelyXuidDir(folderName) || isLikelyXuidDir(xuidPrefix);
-        const accountId = hasLikelyAccountId
-          ? isLikelyXuidDir(folderName)
-            ? folderName
-            : xuidPrefix
-          : null;
+        for (const entry of entries) {
+          const entryName = entry.name.trim();
+          if (!entryName) continue;
+          if (entry.isFile()) {
+            if (entryName.toLowerCase() === 'desktop.ini' || entryName.toLowerCase() === 'thumbs.db') continue;
+            hasDirectSaveFiles = true;
+            directFileCount += 1;
+            try {
+              const st = fs.statSync(path.join(storeDir, entryName));
+              if (st.mtimeMs > directNewestMs) directNewestMs = st.mtimeMs;
+            } catch {
+              // ignore unreadable file
+            }
+            continue;
+          }
+          if (!entry.isDirectory()) continue;
 
-        const containerId = `${pkgName}/${folderName}`;
-        const shortFolder = folderName.length > 18 ? `…${folderName.slice(-12)}` : folderName;
-        const customContainerLabel = savedLabels[containerId] || (accountId ? savedLabels[accountId] : null);
-        containers.push({
-          id: containerId,
-          label: customContainerLabel || `${shortPkgName} (${shortFolder})`,
-          packageName: pkgName,
-          folderName,
-          path: fullWgsPath,
-          fileCount: stats.fileCount,
-          newestMs: stats.newestMs,
-          modifiedAt: stats.newestMs > 0 ? new Date(stats.newestMs).toISOString() : null,
-          hasContainersIndex: stats.hasContainersIndex,
-          isHintMatch,
-          accountId,
-        });
+          const fullWgsPath = path.join(storeDir, entryName);
+          const normKey = path.resolve(fullWgsPath).toLowerCase();
+          if (seenContainerPaths.has(normKey)) continue;
+          const stats = inspectWgsContainerStats(fullWgsPath);
+          if (stats.fileCount <= 0) continue;
+          seenContainerPaths.add(normKey);
 
-        if (accountId) {
-          const existing = accountMap.get(accountId);
-          if (existing) {
-            existing.wgsPaths.push(fullWgsPath);
-            existing.packages.add(pkgName);
-          } else {
-            accountMap.set(accountId, {
-              id: accountId,
-              xuid: accountId,
-              gamertag: gamertagByXuid.get(accountId) || null,
-              source: 'Windows WGS Cache',
-              wgsPaths: [fullWgsPath],
-              packages: new Set([pkgName]),
+          const isHintMatch = hints.some((hint) => fullWgsPath.toLowerCase().includes(hint));
+          const xuidPrefix = entryName.includes('_') ? entryName.split('_')[0] : entryName;
+          const hasLikelyAccountId = isLikelyXuidDir(entryName) || isLikelyXuidDir(xuidPrefix);
+          const accountId = hasLikelyAccountId
+            ? isLikelyXuidDir(entryName)
+              ? entryName
+              : xuidPrefix
+            : null;
+
+          const containerId = `${pkgName}/${storeSub}/${entryName}`;
+          const shortFolder = entryName.length > 18 ? `…${entryName.slice(-12)}` : entryName;
+          const customContainerLabel = savedLabels[containerId] || (accountId ? savedLabels[accountId] : null);
+          containers.push({
+            id: containerId,
+            label: customContainerLabel || `${shortPkgName} (${shortFolder})`,
+            packageName: pkgName,
+            folderName: entryName,
+            path: fullWgsPath,
+            fileCount: stats.fileCount,
+            newestMs: stats.newestMs,
+            modifiedAt: stats.newestMs > 0 ? new Date(stats.newestMs).toISOString() : null,
+            hasContainersIndex: stats.hasContainersIndex,
+            isHintMatch,
+            accountId,
+          });
+
+          if (accountId) {
+            const existing = accountMap.get(accountId);
+            if (existing) {
+              existing.wgsPaths.push(fullWgsPath);
+              existing.packages.add(pkgName);
+            } else {
+              accountMap.set(accountId, {
+                id: accountId,
+                xuid: accountId,
+                gamertag: gamertagByXuid.get(accountId) || null,
+                source: `Windows ${storeSub.toUpperCase()} Cache`,
+                wgsPaths: [fullWgsPath],
+                packages: new Set([pkgName]),
+              });
+            }
+          }
+        }
+
+        if (hasDirectSaveFiles && directFileCount > 0) {
+          const normStore = path.resolve(storeDir).toLowerCase();
+          if (!seenContainerPaths.has(normStore)) {
+            seenContainerPaths.add(normStore);
+            const isHintMatch = hints.some((hint) => storeDir.toLowerCase().includes(hint));
+            const containerId = `${pkgName}/${storeSub}`;
+            const customContainerLabel = savedLabels[containerId] || null;
+            containers.push({
+              id: containerId,
+              label: customContainerLabel || `${shortPkgName} (${storeSub.toUpperCase()})`,
+              packageName: pkgName,
+              folderName: storeSub,
+              path: storeDir,
+              fileCount: directFileCount,
+              newestMs: directNewestMs,
+              modifiedAt: directNewestMs > 0 ? new Date(directNewestMs).toISOString() : null,
+              hasContainersIndex: false,
+              isHintMatch,
+              accountId: null,
             });
           }
         }
       }
+    }
+  }
+
+  // Also check any local Save Garage export folders when Save Garage is installed
+  const saveGaragePath = findInstalledSaveGarage(cfg.saveGaragePath);
+  if (saveGaragePath) {
+    const sgDir = path.dirname(saveGaragePath);
+    for (const sub of ['exports', 'saves', 'output']) {
+      const candidateDir = path.join(sgDir, sub);
+      if (!fs.existsSync(candidateDir)) continue;
+      pushSearched(candidateDir);
+      const normKey = path.resolve(candidateDir).toLowerCase();
+      if (seenContainerPaths.has(normKey)) continue;
+      const stats = inspectWgsContainerStats(candidateDir);
+      if (stats.fileCount <= 0) continue;
+      seenContainerPaths.add(normKey);
+      containers.push({
+        id: `savegarage/${sub}`,
+        label: `Save Garage (${sub})`,
+        packageName: 'SaveGarage',
+        folderName: sub,
+        path: candidateDir,
+        fileCount: stats.fileCount,
+        newestMs: stats.newestMs,
+        modifiedAt: stats.newestMs > 0 ? new Date(stats.newestMs).toISOString() : null,
+        hasContainersIndex: false,
+        isHintMatch: true,
+        accountId: null,
+      });
     }
   }
 
@@ -1302,8 +1144,6 @@ function discoverXboxAccounts() {
     })
     .sort((a, b) => a.gamertag.localeCompare(b.gamertag));
 
-  const saveGaragePath = findInstalledSaveGarage(cfg.saveGaragePath);
-
   return {
     accounts,
     containers,
@@ -1316,6 +1156,7 @@ function discoverXboxAccounts() {
     selectedGameId: cfg.selectedGameId || DEFAULT_GAME_ID,
     saveGarageDetected: Boolean(saveGaragePath),
     saveGaragePath,
+    searchedPaths,
   };
 }
 
@@ -1665,7 +1506,7 @@ function listSavesInXboxSource({ accountId, gameId, containerPath, manualSourceP
     sourcePath = found.match.path;
     sourceKind = 'wgs-container';
   } else {
-    // Automated mode: scan ALL detected WGS containers so the user sees every save directly
+    // Automated mode: scan ALL detected WGS/XGS containers so the user sees every save directly
     const discovery = discoverXboxAccounts();
     if (discovery.containers.length === 0) {
       return {
@@ -1674,6 +1515,7 @@ function listSavesInXboxSource({ accountId, gameId, containerPath, manualSourceP
         sourceKind: 'none',
         hasContainersIndex: false,
         saves: [],
+        searchedPaths: discovery.searchedPaths || [],
         error: null,
       };
     }
@@ -1693,6 +1535,7 @@ function listSavesInXboxSource({ accountId, gameId, containerPath, manualSourceP
       sourceKind: 'wgs-container',
       hasContainersIndex: anyIndex,
       saves: allSaves,
+      searchedPaths: discovery.searchedPaths || [],
       error: null,
     };
   }
@@ -1988,11 +1831,6 @@ async function performXboxCloudSavePull(
 }
 
 function registerIpcHandlers(mainWindow) {
-  const sendStatus = (payload) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('sb:update-status', payload);
-    }
-  };
   const sendPipelineStatus = (payload) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('sb:xbox-pipeline-status', payload);
@@ -2001,8 +1839,7 @@ function registerIpcHandlers(mainWindow) {
 
   ipcMain.handle('sb:get-app-info', () => {
     const meta = readBuildMeta();
-    const cfg = reconcileLastInstalledTag();
-    const swapStatus = getLastSwapFailure();
+    const cfg = loadConfig();
     return {
       name: APP_NAME,
       version: getAppVersionTag(),
@@ -2012,8 +1849,6 @@ function registerIpcHandlers(mainWindow) {
       executablePath: getRunningExecutablePath(),
       execProcessPath: process.execPath,
       lastInstalledTag: cfg.lastInstalledTag || null,
-      lastSwapFailed: swapStatus.failed,
-      lastSwapError: swapStatus.message,
       dataDir: DATA_DIR,
       backupsDir: BACKUPS_DIR,
       configFile: CONFIG_FILE,
@@ -2598,341 +2433,10 @@ function registerIpcHandlers(mainWindow) {
       timestamp,
     };
   });
-
-  ipcMain.handle('sb:check-for-updates', async () => {
-    const currentRaw = getRawAppVersion();
-    const currentTag = getAppVersionTag();
-    const versionSource = getVersionSource();
-    const executablePath = getRunningExecutablePath();
-    const cfg = reconcileLastInstalledTag();
-    const swapStatus = getLastSwapFailure();
-    try {
-      const raw = await httpsRequestBuffer(RELEASES_API);
-      const release = JSON.parse(raw.toString('utf-8'));
-      const latestRaw = stripVersionPrefix(release?.tag_name || '');
-      const latestTag = latestRaw ? `v${latestRaw}` : '';
-      const releaseUrl = String(release?.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`);
-      // Always compare strictly against the running binary's own version (never suppress via config alone)
-      const hasUpdate = Boolean(latestRaw) && isNewerVersion(latestRaw, currentRaw);
-      const { asset, assetWarning } = pickBestReleaseAsset(release?.assets || [], {
-        latestTag,
-        currentTag,
-      });
-
-      log(
-        `Checked updates: current=${currentTag} (source=${versionSource}), latest=${latestTag || 'none'}, hasUpdate=${hasUpdate}, exe=${executablePath}, asset=${asset?.name || 'none'}${assetWarning ? `, warning=${assetWarning}` : ''}`
-      );
-
-      return {
-        ok: true,
-        currentVersion: currentTag,
-        latestVersion: latestTag || currentTag,
-        hasUpdate,
-        versionSource,
-        executablePath,
-        lastInstalledTag: cfg.lastInstalledTag || null,
-        lastSwapFailed: swapStatus.failed,
-        lastSwapError: swapStatus.message,
-        assetWarning: hasUpdate ? assetWarning : null,
-        releaseName: String(release?.name || latestTag || ''),
-        releaseUrl,
-        publishedAt: String(release?.published_at || ''),
-        asset: asset
-          ? {
-              name: String(asset.name),
-              size: Number(asset.size || 0),
-              downloadUrl: String(asset.browser_download_url || ''),
-            }
-          : null,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to reach GitHub releases.';
-      log(`Update check failed: ${msg}`);
-      return {
-        ok: false,
-        currentVersion: currentTag,
-        versionSource,
-        executablePath,
-        lastInstalledTag: cfg.lastInstalledTag || null,
-        lastSwapFailed: swapStatus.failed,
-        lastSwapError: swapStatus.message,
-        error: msg,
-        releasesUrl: `https://github.com/${GITHUB_REPO}/releases/latest`,
-      };
-    }
-  });
-
-  ipcMain.handle('sb:download-and-apply-update', async (_event, payload) => {
-    const downloadUrl = String(payload?.downloadUrl || '');
-    const assetName = sanitizeFileName(payload?.assetName || 'update.exe', 'update.exe');
-    const explicitTagRaw = stripVersionPrefix(payload?.targetTag || '');
-    const assetEmbeddedVer = extractAssetVersion(assetName);
-    const targetTagRaw = explicitTagRaw || stripVersionPrefix(assetEmbeddedVer || '');
-    const targetTag = targetTagRaw ? `v${targetTagRaw}` : '';
-
-    if (!isAllowedGitHubUrl(downloadUrl)) {
-      throw new Error('Invalid download URL. Only official GitHub HTTPS release assets are allowed.');
-    }
-
-    // Refuse to download an asset whose filename embeds a different/older version than the target release
-    if (explicitTagRaw && assetEmbeddedVer && compareVersions(assetEmbeddedVer, explicitTagRaw) !== 0) {
-      const msg = `Refused mismatched update asset "${assetName}" (expected version v${explicitTagRaw}, asset appears to be v${assetEmbeddedVer}).`;
-      log(msg);
-      throw new Error(msg);
-    }
-
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'savebridge_upd_'));
-    const dlPath = path.join(tmpDir, assetName);
-
-    sendStatus({ phase: 'downloading', message: `Downloading ${assetName}...`, progress: 0 });
-    await downloadFileWithRedirects(downloadUrl, dlPath, (progress) => {
-      sendStatus({
-        phase: 'downloading',
-        message: `Downloading ${assetName}...`,
-        progress,
-      });
-    });
-
-    const dlStat = fs.statSync(dlPath);
-    if (!dlStat.isFile() || dlStat.size <= 0) {
-      throw new Error('Downloaded update file is empty or missing.');
-    }
-
-    const assetLower = assetName.toLowerCase();
-    if (!assetLower.endsWith('.exe') || !assetLower.includes('setup')) {
-      const msg = `Refused unsupported update asset "${assetName}". Only SaveBridgeVI-Setup.exe NSIS installers are accepted.`;
-      log(msg);
-      throw new Error(msg);
-    }
-
-    const oldVersionTag = getAppVersionTag();
-    const targetExe = getRunningExecutablePath();
-    log(
-      `Downloaded installer asset: ${dlPath} (${dlStat.size} bytes) | oldVersion=${oldVersionTag} | targetVersion=${targetTag || 'unknown'} | targetExe=${targetExe}`
-    );
-
-    if (!app.isPackaged) {
-      sendStatus({
-        phase: 'done',
-        message: `Dev mode: downloaded installer to ${dlPath}`,
-        progress: 100,
-      });
-      return { ok: true, mode: 'dev', path: dlPath };
-    }
-
-    // Record the newly installed release tag in config.json right before launching the updater
-    if (targetTag) {
-      saveConfig({ lastInstalledTag: targetTag });
-      log(`Recorded lastInstalledTag=${targetTag} in ${CONFIG_FILE}`);
-    }
-
-    const targetExeDir = path.dirname(targetExe);
-    const pid = process.pid;
-    const scriptPath = path.join(os.tmpdir(), 'savebridge-update.ps1');
-
-    const psContent = [
-      'param(',
-      '  [Parameter(Mandatory=$true)][int]$OldPid,',
-      '  [Parameter(Mandatory=$true)][string]$DownloadPath,',
-      '  [Parameter(Mandatory=$true)][string]$TargetExe,',
-      '  [Parameter(Mandatory=$true)][string]$ExpectedTag,',
-      '  [Parameter(Mandatory=$true)][string]$LogPath',
-      ')',
-      '',
-      "$ErrorActionPreference = 'Continue'",
-      '',
-      'function Write-SwapLog {',
-      '  param([string]$Message)',
-      '  try {',
-      '    $dir = Split-Path -Parent $LogPath',
-      '    if ($dir -and -not (Test-Path -LiteralPath $dir)) {',
-      '      New-Item -ItemType Directory -Path $dir -Force | Out-Null',
-      '    }',
-      "    $ts = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss')",
-      '    Add-Content -LiteralPath $LogPath -Value "[$ts] [updater] $Message" -Encoding UTF8',
-      '  } catch {}',
-      '}',
-      '',
-      'function Update-SaveBridgeShortcuts {',
-      '  param([string]$NewTarget)',
-      '  try {',
-      '    $wsh = New-Object -ComObject WScript.Shell',
-      '    $roots = @(',
-      "      [Environment]::GetFolderPath('Desktop'),",
-      "      [Environment]::GetFolderPath('CommonDesktopDirectory'),",
-      "      [Environment]::GetFolderPath('Programs'),",
-      "      [Environment]::GetFolderPath('CommonPrograms')",
-      '    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique',
-      '    foreach ($root in $roots) {',
-      "      $links = Get-ChildItem -LiteralPath $root -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | Where-Object {",
-      "        $_.Name -match 'Save[- ]?Bridge'",
-      '      }',
-      '      foreach ($lnk in $links) {',
-      '        try {',
-      '          $sc = $wsh.CreateShortcut($lnk.FullName)',
-      '          $cur = [string]$sc.TargetPath',
-      "          if ($cur -and ($cur.ToLowerInvariant() -ne $NewTarget.ToLowerInvariant())) {",
-      '            $sc.TargetPath = $NewTarget',
-      '            $sc.WorkingDirectory = Split-Path -Parent $NewTarget',
-      '            $sc.Save()',
-      '            Write-SwapLog "Updated shortcut: $($lnk.FullName) ($cur -> $NewTarget)"',
-      '          }',
-      '        } catch {',
-      '          Write-SwapLog "Could not update shortcut $($lnk.FullName): $($_.Exception.Message)"',
-      '        }',
-      '      }',
-      '    }',
-      '  } catch {',
-      '    Write-SwapLog "Shortcut scan error: $($_.Exception.Message)"',
-      '  }',
-      '}',
-      '',
-      '$targetBaseName = [IO.Path]::GetFileNameWithoutExtension($TargetExe)',
-      '$targetDir = Split-Path -Parent $TargetExe',
-      '$downloadDir = Split-Path -Parent $DownloadPath',
-      '$staleMarker = Join-Path ([IO.Path]::GetTempPath()) "savebridge_update_marker.json"',
-      '',
-      'Write-SwapLog "Installer update started: oldPid=$OldPid expectedTag=$ExpectedTag targetExe=$TargetExe downloadPath=$DownloadPath"',
-      '',
-      'if (-not (Test-Path -LiteralPath $DownloadPath)) {',
-      '  Write-SwapLog "ERROR: DownloadPath does not exist: $DownloadPath"',
-      '  exit 1',
-      '}',
-      '$srcLen = (Get-Item -LiteralPath $DownloadPath).Length',
-      'if ($srcLen -le 0) {',
-      '  Write-SwapLog "ERROR: DownloadPath is 0 bytes: $DownloadPath"',
-      '  exit 1',
-      '}',
-      '',
-      '# 1. Wait for exiting Electron PID and any running SaveBridge.exe / SaveBridgeVI.exe processes',
-      'try {',
-      '  Wait-Process -Id $OldPid -Timeout 15 -ErrorAction SilentlyContinue',
-      '} catch {}',
-      '',
-      'for ($i = 1; $i -le 30; $i++) {',
-      '  $running = @()',
-      "  $running += @(Get-Process -Name 'SaveBridge' -ErrorAction SilentlyContinue)",
-      "  $running += @(Get-Process -Name 'SaveBridgeVI' -ErrorAction SilentlyContinue)",
-      "  $running += @(Get-Process -Name 'SaveBridge*' -ErrorAction SilentlyContinue)",
-      '  if ($targetBaseName) {',
-      '    $running += @(Get-Process -Name $targetBaseName -ErrorAction SilentlyContinue)',
-      '  }',
-      '  $uniquePids = @($running | Select-Object -ExpandProperty Id -Unique)',
-      '  if ($uniquePids.Count -eq 0) {',
-      '    Write-SwapLog "All SaveBridge/SaveBridgeVI processes exited (check $i)."',
-      '    break',
-      '  }',
-      '  Start-Sleep -Milliseconds 500',
-      '}',
-      '',
-      '# 2. Pause so Windows releases file locks before NSIS runs',
-      'Start-Sleep -Seconds 1',
-      '',
-      '# 3. Run NSIS SaveBridgeVI-Setup.exe silently in place (/S) and wait for completion',
-      '$exitCode = -1',
-      'try {',
-      '  Write-SwapLog "Running NSIS installer silently: $DownloadPath /S"',
-      "  $proc = Start-Process -FilePath $DownloadPath -ArgumentList '/S' -Wait -PassThru -ErrorAction Stop",
-      '  $exitCode = $proc.ExitCode',
-      '  Write-SwapLog "NSIS installer finished with exit code $exitCode"',
-      '} catch {',
-      '  Write-SwapLog "ERROR: NSIS installer launch failed: $($_.Exception.Message)"',
-      '  exit 1',
-      '}',
-      '',
-      'if ($exitCode -ne 0) {',
-      '  Write-SwapLog "ERROR: NSIS installer failed with exit code $exitCode. Installer kept at $DownloadPath"',
-      '  exit $exitCode',
-      '}',
-      '',
-      'if (Test-Path -LiteralPath $staleMarker) {',
-      '  Remove-Item -LiteralPath $staleMarker -Force -ErrorAction SilentlyContinue',
-      '}',
-      '',
-      '# 4. Resolve installed executable (prefer SaveBridgeVI.exe inside install folder)',
-      'Start-Sleep -Milliseconds 500',
-      '$launchExe = $TargetExe',
-      " $candidateInTargetDir = if ($targetDir) { Join-Path $targetDir 'SaveBridgeVI.exe' } else { $null }",
-      " $defaultInstallExe = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\\SaveBridgeVI\\SaveBridgeVI.exe' } else { $null }",
-      'if ($candidateInTargetDir -and (Test-Path -LiteralPath $candidateInTargetDir)) {',
-      '  $launchExe = $candidateInTargetDir',
-      '} elseif ($defaultInstallExe -and (Test-Path -LiteralPath $defaultInstallExe)) {',
-      '  $launchExe = $defaultInstallExe',
-      '} elseif (-not (Test-Path -LiteralPath $launchExe)) {',
-      '  Write-SwapLog "ERROR: Installed executable not found after NSIS setup (checked $TargetExe and $defaultInstallExe)"',
-      '  exit 2',
-      '}',
-      '',
-      '$launchDir = Split-Path -Parent $launchExe',
-      'Update-SaveBridgeShortcuts -NewTarget $launchExe',
-      '',
-      '# 5. Relaunch the installed executable from its own folder',
-      'try {',
-      '  Start-Process -FilePath $launchExe -WorkingDirectory $launchDir -ErrorAction Stop',
-      '  Write-SwapLog "Relaunched OK: $launchExe (cwd=$launchDir)"',
-      '} catch {',
-      '  Write-SwapLog "ERROR: Relaunch failed for $launchExe`: $($_.Exception.Message)"',
-      '  exit 2',
-      '}',
-      '',
-      '# 6. Clean up temp download directory only (never %LOCALAPPDATA%\\SaveBridgeVI)',
-      'try {',
-      '  $sysTemp = [IO.Path]::GetTempPath().ToLowerInvariant()',
-      "  if ($downloadDir -and $downloadDir.ToLowerInvariant().StartsWith($sysTemp) -and ($downloadDir -match 'savebridge_upd_')) {",
-      '    Remove-Item -LiteralPath $downloadDir -Recurse -Force -ErrorAction SilentlyContinue',
-      '  }',
-      '} catch {}',
-      'exit 0',
-      '',
-    ].join('\r\n');
-
-    fs.writeFileSync(scriptPath, psContent, 'utf-8');
-    sendStatus({
-      phase: 'installing',
-      message: 'Running SaveBridgeVI-Setup.exe silently and restarting...',
-      progress: 100,
-    });
-    log(
-      `Launching hidden PowerShell NSIS updater: ${scriptPath} | oldPid=${pid} | oldVersion=${oldVersionTag} | expectedTag=${targetTag || 'unknown'} | installer=${dlPath} -> targetExe=${targetExe} (cwd=${targetExeDir}, preserving ${DATA_DIR})`
-    );
-
-    const updater = spawn(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-WindowStyle',
-        'Hidden',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        scriptPath,
-        '-OldPid',
-        String(pid),
-        '-DownloadPath',
-        dlPath,
-        '-TargetExe',
-        targetExe,
-        '-ExpectedTag',
-        targetTag || 'unknown',
-        '-LogPath',
-        LOG_FILE,
-      ],
-      {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      }
-    );
-    updater.unref();
-    setTimeout(() => app.quit(), 400);
-    return { ok: true, mode: 'installer', targetExe };
-  });
 }
 
 function createMainWindow() {
   ensureDataDirs();
-  reconcileLastInstalledTag();
   log(
     `Starting ${APP_NAME} ${getAppVersionTag()} (source=${getVersionSource()}, packaged=${app.isPackaged}, exe=${getRunningExecutablePath()})`
   );

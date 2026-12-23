@@ -12,7 +12,6 @@ import {
   Download,
   FolderOutput,
   Info,
-  RefreshCw,
   RotateCcw,
   XCircle,
 } from 'lucide-react';
@@ -53,7 +52,6 @@ import { ReverseSlotMappingTable } from './components/ReverseSlotMappingTable';
 import { ReverseInspectorPanel } from './components/ReverseInspectorPanel';
 import { ReverseOutputTreeView } from './components/ReverseOutputTreeView';
 import { GuideView } from './components/GuideView';
-import { DesktopUpdateModal } from './components/DesktopUpdateModal';
 import { PortDestinationsPanel } from './components/PortDestinationsPanel';
 import { XboxCloudImportPanel } from './components/XboxCloudImportPanel';
 import {
@@ -134,7 +132,6 @@ export default function App() {
   const [processError, setProcessError] = useState<string | null>(null);
   const [exportStatus, setExportStatus] = useState<ExportStatus>({ state: 'idle' });
   const [showAllIssues, setShowAllIssues] = useState(false);
-  const [updatesModalOpen, setUpdatesModalOpen] = useState(false);
 
   // === Named PC Port Save Folders state ===
   const isDesktop = typeof window !== 'undefined' && Boolean(window.saveBridgeDesktop);
@@ -164,6 +161,7 @@ export default function App() {
   const [saveGaragePath, setSaveGaragePath] = useState<string | null>(null);
   const [manualXboxSourcePath, setManualXboxSourcePath] = useState<string | null>(null);
   const [xboxSaves, setXboxSaves] = useState<XboxSaveItem[]>([]);
+  const [xboxSearchedPaths, setXboxSearchedPaths] = useState<string[]>([]);
   const [selectedXboxSaveIds, setSelectedXboxSaveIds] = useState<string[]>([]);
   const [isLoadingXboxSaves, setIsLoadingXboxSaves] = useState(false);
   const [xboxSavesError, setXboxSavesError] = useState<string | null>(null);
@@ -576,6 +574,9 @@ export default function App() {
       setSelectedGameId(accountsRes.selectedGameId || DEFAULT_GAME_ID);
       setSaveGarageDetected(accountsRes.saveGarageDetected);
       setSaveGaragePath(accountsRes.saveGaragePath);
+      if (Array.isArray(accountsRes.searchedPaths)) {
+        setXboxSearchedPaths(accountsRes.searchedPaths);
+      }
     } catch {
       // Keep app usable even if Xbox cache scan fails
     } finally {
@@ -659,8 +660,15 @@ export default function App() {
       if (!res.ok) {
         setXboxSaves([]);
         setSelectedXboxSaveIds([]);
+        if (Array.isArray(res.searchedPaths)) {
+          setXboxSearchedPaths(res.searchedPaths);
+        }
         setXboxSavesError(res.error || 'Could not read saves.');
         return;
+      }
+
+      if (Array.isArray(res.searchedPaths)) {
+        setXboxSearchedPaths(res.searchedPaths);
       }
 
       let discovered: XboxSaveItem[] = res.saves;
@@ -1833,14 +1841,6 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setUpdatesModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#26421a] bg-[#080e06] px-3.5 py-2 text-xs font-medium text-[#b7c2d0] transition-colors hover:border-[#3e4b60] hover:text-[#f2f7ef] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              Check for Updates
-            </button>
             {!isAutomated && hasAnyFilesInActiveMode && (
               <button
                 type="button"
@@ -1971,6 +1971,7 @@ export default function App() {
               portFolderInspection={portFolderInspection}
               manualSourcePath={manualXboxSourcePath}
               availableSaves={xboxSaves}
+              searchedPaths={xboxSearchedPaths}
               selectedSaveIds={selectedXboxSaveIds}
               isLoadingSaves={isLoadingXboxSaves}
               savesError={xboxSavesError}
@@ -2382,11 +2383,6 @@ export default function App() {
           </button>
         </div>
       </footer>
-
-      <DesktopUpdateModal
-        open={updatesModalOpen}
-        onClose={() => setUpdatesModalOpen(false)}
-      />
     </div>
   );
 }

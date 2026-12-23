@@ -141,6 +141,7 @@ export interface XboxContainerSavesResult {
   saves: XboxSaveItem[];
   archiveName?: string | null;
   archiveData?: Uint8Array | null;
+  searchedPaths?: string[];
   error?: string | null;
 }
 
@@ -153,6 +154,7 @@ export interface XboxAccountsResult {
   selectedGameId: string;
   saveGarageDetected: boolean;
   saveGaragePath: string | null;
+  searchedPaths?: string[];
 }
 
 export interface XboxPulledFile {
@@ -209,37 +211,6 @@ export interface DesktopBackupEntry {
   name: string;
   size: number;
   createdAt: string;
-}
-
-export interface UpdateAssetInfo {
-  name: string;
-  size: number;
-  downloadUrl: string;
-}
-
-export interface UpdateCheckResult {
-  ok: boolean;
-  currentVersion: string;
-  latestVersion?: string;
-  hasUpdate?: boolean;
-  versionSource?: 'build-meta.json' | 'package.json';
-  executablePath?: string;
-  lastInstalledTag?: string | null;
-  lastSwapFailed?: boolean;
-  lastSwapError?: string | null;
-  assetWarning?: string | null;
-  releaseName?: string;
-  releaseUrl?: string;
-  releasesUrl?: string;
-  publishedAt?: string;
-  asset?: UpdateAssetInfo | null;
-  error?: string;
-}
-
-export interface UpdateProgressPayload {
-  phase: 'downloading' | 'extracting' | 'installing' | 'done';
-  message: string;
-  progress: number;
 }
 
 export interface SaveBridgeDesktopAPI {
@@ -340,18 +311,6 @@ export interface SaveBridgeDesktopAPI {
     backupZipBytes?: Uint8Array | null;
   }) => Promise<XboxPipelineResult>;
   onXboxPipelineStatus: (callback: (payload: XboxPipelineStatusPayload) => void) => () => void;
-  checkForUpdates: () => Promise<UpdateCheckResult>;
-  downloadAndApplyUpdate: (
-    downloadUrl: string,
-    assetName: string,
-    targetTag?: string
-  ) => Promise<{
-    ok: boolean;
-    mode: 'dev' | 'installer';
-    path?: string;
-    targetExe?: string;
-  }>;
-  onUpdateStatus: (callback: (payload: UpdateProgressPayload) => void) => () => void;
 }
 
 declare global {

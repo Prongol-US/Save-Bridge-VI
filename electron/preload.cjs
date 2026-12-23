@@ -35,12 +35,4 @@ contextBridge.exposeInMainWorld('saveBridgeDesktop', {
     ipcRenderer.on('sb:xbox-pipeline-status', handler);
     return () => ipcRenderer.removeListener('sb:xbox-pipeline-status', handler);
   },
-  checkForUpdates: () => ipcRenderer.invoke('sb:check-for-updates'),
-  downloadAndApplyUpdate: (downloadUrl, assetName, targetTag) =>
-    ipcRenderer.invoke('sb:download-and-apply-update', { downloadUrl, assetName, targetTag }),
-  onUpdateStatus: (callback) => {
-    const handler = (_event, payload) => callback(payload);
-    ipcRenderer.on('sb:update-status', handler);
-    return () => ipcRenderer.removeListener('sb:update-status', handler);
-  },
 });

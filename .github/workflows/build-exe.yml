@@ -16,7 +16,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows:
@@ -212,3 +212,19 @@ jobs:
           path: release/SaveBridgeVI-Setup.exe
           if-no-files-found: error
           retention-days: 30
+
+      - name: Attach SaveBridgeVI-Setup.exe to published GitHub Release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_TAG)) {
+            throw "RELEASE_TAG is empty; cannot upload asset to GitHub Release."
+          }
+          Write-Host "Uploading release/SaveBridgeVI-Setup.exe to GitHub Release $env:RELEASE_TAG..."
+          gh release upload "$env:RELEASE_TAG" "release/SaveBridgeVI-Setup.exe" --clobber
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release upload failed with exit code $LASTEXITCODE"
+          }

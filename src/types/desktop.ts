@@ -6,7 +6,6 @@ export interface DesktopAppInfo {
   builtAt?: string | null;
   executablePath?: string;
   execProcessPath?: string;
-  isPortable?: boolean;
   lastInstalledTag?: string | null;
   lastSwapFailed?: boolean;
   lastSwapError?: string | null;
@@ -112,7 +111,6 @@ export interface UpdateCheckResult {
   hasUpdate?: boolean;
   versionSource?: 'build-meta.json' | 'package.json';
   executablePath?: string;
-  isPortable?: boolean;
   lastInstalledTag?: string | null;
   lastSwapFailed?: boolean;
   lastSwapError?: string | null;
@@ -184,7 +182,7 @@ export interface SaveBridgeDesktopAPI {
     targetTag?: string
   ) => Promise<{
     ok: boolean;
-    mode: 'dev' | 'installer' | 'portable';
+    mode: 'dev' | 'installer';
     path?: string;
     targetExe?: string;
   }>;

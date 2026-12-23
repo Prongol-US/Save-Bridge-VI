@@ -29,7 +29,7 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Resolve single source-of-truth version & sync metadata + installer.iss
+      - name: Resolve single source-of-truth version & generate build-meta.json
         shell: pwsh
         run: |
           $pkg = Get-Content package.json -Raw | ConvertFrom-Json
@@ -67,13 +67,6 @@ jobs:
             throw "Could not resolve a valid application version (rawTag='$rawTag', pkg='$($pkg.version)')."
           }
 
-          $numericMatch = [regex]::Match($ver, '^(\d+\.\d+\.\d+)')
-          if ($numericMatch.Success) {
-            $numericVer = "$($numericMatch.Groups[1].Value).0"
-          } else {
-            throw "Resolved version '$ver' does not start with major.minor.patch."
-          }
-
           Write-Host "Syncing package.json version -> $ver"
           npm version $ver --no-git-tag-version --allow-same-version
           if ($LASTEXITCODE -ne 0) {
@@ -89,17 +82,8 @@ jobs:
           Write-Host "Wrote electron/build-meta.json:"
           Get-Content "electron/build-meta.json"
 
-          Write-Host "Syncing installer.iss MyAppVersion -> $ver"
-          $iss = Get-Content "installer.iss" -Raw
-          $iss = [regex]::Replace($iss, '(#define\s+MyAppVersion\s+)"[^"]*"', "`${1}`"$ver`"")
-          if ($iss -notmatch [regex]::Escape("`"$ver`"")) {
-            throw "Failed to sync MyAppVersion into installer.iss"
-          }
-          Set-Content -Path "installer.iss" -Value $iss -Encoding utf8 -NoNewline
-
           "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "APP_NUMERIC_VERSION=$numericVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Using APP_VERSION=$ver (APP_NUMERIC_VERSION=$numericVer)"
+          Write-Host "Using APP_VERSION=$ver"
 
       - name: Ensure Windows app icon exists
         shell: bash
@@ -111,50 +95,23 @@ jobs:
       - name: Build frontend bundle
         run: npm run build
 
-      - name: Build Windows portable executable and unpacked app
-        run: npx electron-builder --win portable dir --x64 --publish never
+      - name: Build SaveBridgeVI-Setup.exe (NSIS installer)
+        run: npx electron-builder --win nsis --x64 --publish never
 
-      - name: Build SaveBridgeVI-Setup.exe with Inno Setup
+      - name: Verify installer output
         shell: pwsh
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:APP_VERSION)) {
-            throw "APP_VERSION is empty; refusing to compile Inno Setup installer."
-          }
-          $isccCmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
-          if ($isccCmd) {
-            $isccPath = $isccCmd.Source
-          } else {
-            $candidates = @(
-              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
-            )
-            $isccPath = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-            if (-not $isccPath) {
-              choco install innosetup -y --no-progress
-              $isccPath = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-            }
-          }
-          if (-not $isccPath) {
-            throw "Inno Setup compiler (ISCC.exe) could not be found."
-          }
-
-          Write-Host "Compiling installer.iss with /DMyAppVersion=$env:APP_VERSION /DMyAppNumericVersion=$env:APP_NUMERIC_VERSION"
-          & $isccPath "/DMyAppVersion=$env:APP_VERSION" "/DMyAppNumericVersion=$env:APP_NUMERIC_VERSION" installer.iss
-          if ($LASTEXITCODE -ne 0) {
-            throw "ISCC.exe failed with exit code $LASTEXITCODE"
-          }
-
           $setupPath = "release/SaveBridgeVI-Setup.exe"
           if (-not (Test-Path $setupPath)) {
-            throw "Expected installer output not found at $setupPath"
+            throw "Expected NSIS installer not found at $setupPath"
           }
           $verInfo = (Get-Item $setupPath).VersionInfo
           Write-Host "Built $setupPath | FileVersion=$($verInfo.FileVersion) | ProductVersion=$($verInfo.ProductVersion)"
 
-      - name: Upload Windows installer and portable EXE artifacts
+      - name: Upload Windows NSIS installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: SaveBridge-Windows-x64
-          path: release/*.exe
+          path: release/SaveBridgeVI-Setup.exe
           if-no-files-found: error
           retention-days: 30

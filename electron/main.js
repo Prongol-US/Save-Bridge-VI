@@ -57,17 +57,7 @@ function getVersionSource() {
 }
 
 function getRunningExecutablePath() {
-  return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
-}
-
-function isPortableExecutable() {
-  return Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
-}
-
-function isInstalledAppLocation(exePath) {
-  if (isPortableExecutable()) return false;
-  const norm = String(exePath || '').replace(/\//g, '\\').toLowerCase();
-  return norm.includes('\\programs\\savebridge');
+  return process.execPath;
 }
 
 function extractAssetVersion(name) {
@@ -413,7 +403,6 @@ function pickBestReleaseAsset(assets, opts = {}) {
 
   const latestRaw = stripVersionPrefix(opts.latestTag || '');
   const currentRaw = stripVersionPrefix(opts.currentTag || '');
-  const isInstalled = Boolean(opts.isInstalled);
 
   const exactMatch = [];
   const unversioned = [];
@@ -422,7 +411,8 @@ function pickBestReleaseAsset(assets, opts = {}) {
   for (const a of assets) {
     const name = String(a?.name || '').trim();
     const lower = name.toLowerCase();
-    if (!lower.endsWith('.exe') && !lower.endsWith('.zip')) continue;
+    // Strictly accept Windows Setup installer executables only
+    if (!lower.endsWith('.exe') || !lower.includes('setup') || lower.includes('portable')) continue;
     const embeddedVer = extractAssetVersion(name);
     if (embeddedVer) {
       if (latestRaw && compareVersions(embeddedVer, latestRaw) === 0) {
@@ -437,28 +427,15 @@ function pickBestReleaseAsset(assets, opts = {}) {
     }
   }
 
-  const isSetup = (a) => {
-    const n = String(a?.name || '').toLowerCase();
-    return n.includes('setup') && n.endsWith('.exe');
-  };
-  const isPortable = (a) => {
-    const n = String(a?.name || '').toLowerCase();
-    return n.includes('portable') && !n.includes('setup') && n.endsWith('.exe');
-  };
-  const isNonSetupExe = (a) => {
-    const n = String(a?.name || '').toLowerCase();
-    return !n.includes('setup') && n.endsWith('.exe');
-  };
-  const isZip = (a) => String(a?.name || '').toLowerCase().endsWith('.zip');
+  const isExactSetupName = (a) => String(a?.name || '').trim().toLowerCase() === 'savebridgevi-setup.exe';
+  const chosen =
+    exactMatch.find(isExactSetupName) ||
+    exactMatch[0] ||
+    unversioned.find(isExactSetupName) ||
+    unversioned[0] ||
+    null;
 
-  const safePool = [...exactMatch, ...unversioned];
-  const findBest = (predicate) => exactMatch.find(predicate) || unversioned.find(predicate) || null;
-
-  const chosen = isInstalled
-    ? findBest(isSetup) || findBest(isPortable) || findBest(isNonSetupExe) || findBest(isZip)
-    : findBest(isPortable) || findBest(isNonSetupExe) || findBest(isZip) || findBest(isSetup);
-
-  if (chosen && safePool.includes(chosen)) {
+  if (chosen) {
     return { asset: chosen, assetWarning: null };
   }
 
@@ -466,13 +443,13 @@ function pickBestReleaseAsset(assets, opts = {}) {
     const names = mismatched.map((a) => String(a?.name || '')).filter(Boolean).join(', ');
     return {
       asset: null,
-      assetWarning: `Release ${latestRaw ? `v${latestRaw}` : ''} only contains mismatched asset(s): ${names}. Refusing to download an older version.`,
+      assetWarning: `Release ${latestRaw ? `v${latestRaw}` : ''} only contains mismatched installer asset(s): ${names}. Refusing to download an older version.`,
     };
   }
 
   return {
     asset: null,
-    assetWarning: `No compatible Windows executable or archive was found on release ${latestRaw ? `v${latestRaw}` : ''}.`,
+    assetWarning: `No compatible SaveBridgeVI-Setup.exe installer was found on release ${latestRaw ? `v${latestRaw}` : ''}.`,
   };
 }
 
@@ -976,21 +953,6 @@ async function backupExistingFolderContents(folderPath, profileName, providedZip
   return { backupName: baseName, backupPath: destDir, kind: 'folder' };
 }
 
-function findExeRecursive(rootDir) {
-  const entries = fs.readdirSync(rootDir, { withFileTypes: true });
-  for (const entry of entries) {
-    const full = path.join(rootDir, entry.name);
-    if (entry.isFile() && entry.name.toLowerCase().endsWith('.exe')) {
-      return full;
-    }
-    if (entry.isDirectory()) {
-      const found = findExeRecursive(full);
-      if (found) return found;
-    }
-  }
-  return null;
-}
-
 function registerIpcHandlers(mainWindow) {
   const sendStatus = (payload) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1010,7 +972,6 @@ function registerIpcHandlers(mainWindow) {
       builtAt: meta?.builtAt || null,
       executablePath: getRunningExecutablePath(),
       execProcessPath: process.execPath,
-      isPortable: isPortableExecutable(),
       lastInstalledTag: cfg.lastInstalledTag || null,
       lastSwapFailed: swapStatus.failed,
       lastSwapError: swapStatus.message,
@@ -1300,8 +1261,6 @@ function registerIpcHandlers(mainWindow) {
     const currentTag = getAppVersionTag();
     const versionSource = getVersionSource();
     const executablePath = getRunningExecutablePath();
-    const isPortable = isPortableExecutable();
-    const isInstalled = isInstalledAppLocation(executablePath);
     const cfg = reconcileLastInstalledTag();
     const swapStatus = getLastSwapFailure();
     try {
@@ -1315,11 +1274,10 @@ function registerIpcHandlers(mainWindow) {
       const { asset, assetWarning } = pickBestReleaseAsset(release?.assets || [], {
         latestTag,
         currentTag,
-        isInstalled,
       });
 
       log(
-        `Checked updates: current=${currentTag} (source=${versionSource}), latest=${latestTag || 'none'}, hasUpdate=${hasUpdate}, exe=${executablePath}, portable=${isPortable}, installed=${isInstalled}, asset=${asset?.name || 'none'}${assetWarning ? `, warning=${assetWarning}` : ''}`
+        `Checked updates: current=${currentTag} (source=${versionSource}), latest=${latestTag || 'none'}, hasUpdate=${hasUpdate}, exe=${executablePath}, asset=${asset?.name || 'none'}${assetWarning ? `, warning=${assetWarning}` : ''}`
       );
 
       return {
@@ -1329,7 +1287,6 @@ function registerIpcHandlers(mainWindow) {
         hasUpdate,
         versionSource,
         executablePath,
-        isPortable,
         lastInstalledTag: cfg.lastInstalledTag || null,
         lastSwapFailed: swapStatus.failed,
         lastSwapError: swapStatus.message,
@@ -1353,7 +1310,6 @@ function registerIpcHandlers(mainWindow) {
         currentVersion: currentTag,
         versionSource,
         executablePath,
-        isPortable,
         lastInstalledTag: cfg.lastInstalledTag || null,
         lastSwapFailed: swapStatus.failed,
         lastSwapError: swapStatus.message,
@@ -1399,17 +1355,23 @@ function registerIpcHandlers(mainWindow) {
       throw new Error('Downloaded update file is empty or missing.');
     }
 
+    const assetLower = assetName.toLowerCase();
+    if (!assetLower.endsWith('.exe') || !assetLower.includes('setup')) {
+      const msg = `Refused unsupported update asset "${assetName}". Only SaveBridgeVI-Setup.exe NSIS installers are accepted.`;
+      log(msg);
+      throw new Error(msg);
+    }
+
     const oldVersionTag = getAppVersionTag();
     const targetExe = getRunningExecutablePath();
-    const isPortable = isPortableExecutable();
     log(
-      `Downloaded update asset: ${dlPath} (${dlStat.size} bytes) | oldVersion=${oldVersionTag} | targetVersion=${targetTag || 'unknown'} | targetExe=${targetExe} | portable=${isPortable}`
+      `Downloaded installer asset: ${dlPath} (${dlStat.size} bytes) | oldVersion=${oldVersionTag} | targetVersion=${targetTag || 'unknown'} | targetExe=${targetExe}`
     );
 
     if (!app.isPackaged) {
       sendStatus({
         phase: 'done',
-        message: `Dev mode: downloaded update to ${dlPath}`,
+        message: `Dev mode: downloaded installer to ${dlPath}`,
         progress: 100,
       });
       return { ok: true, mode: 'dev', path: dlPath };
@@ -1419,46 +1381,6 @@ function registerIpcHandlers(mainWindow) {
     if (targetTag) {
       saveConfig({ lastInstalledTag: targetTag });
       log(`Recorded lastInstalledTag=${targetTag} in ${CONFIG_FILE}`);
-    }
-
-    const isSetupInstaller =
-      assetName.toLowerCase().includes('setup') && assetName.toLowerCase().endsWith('.exe');
-    let updateMode = isSetupInstaller ? 'installer' : 'portable';
-    let newExe = dlPath;
-
-    if (!isSetupInstaller) {
-      // Portable/standalone .exe or .zip swap after exit
-      if (assetName.toLowerCase().endsWith('.zip')) {
-        sendStatus({ phase: 'extracting', message: 'Extracting release archive...', progress: 100 });
-        const extractDir = path.join(tmpDir, 'extracted');
-        fs.mkdirSync(extractDir, { recursive: true });
-        await new Promise((resolve, reject) => {
-          const ps = spawn(
-            'powershell.exe',
-            [
-              '-NoProfile',
-              '-NonInteractive',
-              '-Command',
-              `Expand-Archive -LiteralPath '${dlPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
-            ],
-            { windowsHide: true }
-          );
-          ps.on('close', (code) =>
-            code === 0 ? resolve() : reject(new Error(`Archive extraction exited with code ${code}.`))
-          );
-          ps.on('error', reject);
-        });
-        const foundExe = findExeRecursive(extractDir);
-        if (!foundExe) {
-          throw new Error('No .exe found inside the downloaded release archive.');
-        }
-        newExe = foundExe;
-      }
-
-      const newStat = fs.statSync(newExe);
-      if (!newStat.isFile() || newStat.size <= 0) {
-        throw new Error('Extracted update executable is empty or missing.');
-      }
     }
 
     const targetExeDir = path.dirname(targetExe);
@@ -1471,8 +1393,7 @@ function registerIpcHandlers(mainWindow) {
       '  [Parameter(Mandatory=$true)][string]$DownloadPath,',
       '  [Parameter(Mandatory=$true)][string]$TargetExe,',
       '  [Parameter(Mandatory=$true)][string]$ExpectedTag,',
-      '  [Parameter(Mandatory=$true)][string]$LogPath,',
-      "  [string]$Mode = 'portable'",
+      '  [Parameter(Mandatory=$true)][string]$LogPath',
       ')',
       '',
       "$ErrorActionPreference = 'Continue'",
@@ -1528,7 +1449,7 @@ function registerIpcHandlers(mainWindow) {
       '$downloadDir = Split-Path -Parent $DownloadPath',
       '$staleMarker = Join-Path ([IO.Path]::GetTempPath()) "savebridge_update_marker.json"',
       '',
-      'Write-SwapLog "Update started: mode=$Mode oldPid=$OldPid expectedTag=$ExpectedTag targetExe=$TargetExe downloadPath=$DownloadPath"',
+      'Write-SwapLog "Installer update started: oldPid=$OldPid expectedTag=$ExpectedTag targetExe=$TargetExe downloadPath=$DownloadPath"',
       '',
       'if (-not (Test-Path -LiteralPath $DownloadPath)) {',
       '  Write-SwapLog "ERROR: DownloadPath does not exist: $DownloadPath"',
@@ -1540,7 +1461,7 @@ function registerIpcHandlers(mainWindow) {
       '  exit 1',
       '}',
       '',
-      '# 1. Wait for exiting Electron PID and any running SaveBridge / SaveBridgeVI processes',
+      '# 1. Wait for exiting Electron PID and any running SaveBridge.exe / SaveBridgeVI.exe processes',
       'try {',
       '  Wait-Process -Id $OldPid -Timeout 15 -ErrorAction SilentlyContinue',
       '} catch {}',
@@ -1561,125 +1482,53 @@ function registerIpcHandlers(mainWindow) {
       '  Start-Sleep -Milliseconds 500',
       '}',
       '',
-      '# 2. Pause so Windows releases file locks on the target executable',
+      '# 2. Pause so Windows releases file locks before NSIS runs',
       'Start-Sleep -Seconds 1',
       '',
-      "if ($Mode -eq 'installer') {",
-      '  # 3a. Run Inno Setup installer silently and wait for completion',
-      "  $innoArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS')",
-      '  $exitCode = -1',
-      '  try {',
-      "    Write-SwapLog \"Running Inno Setup: $DownloadPath $($innoArgs -join ' ')\"",
-      '    $proc = Start-Process -FilePath $DownloadPath -ArgumentList $innoArgs -Wait -PassThru -ErrorAction Stop',
-      '    $exitCode = $proc.ExitCode',
-      '    Write-SwapLog "Inno Setup finished with exit code $exitCode"',
-      '  } catch {',
-      '    Write-SwapLog "ERROR: Inno Setup launch failed: $($_.Exception.Message)"',
-      '    exit 1',
-      '  }',
-      '',
-      '  if ($exitCode -ne 0) {',
-      '    Write-SwapLog "ERROR: Inno Setup failed with exit code $exitCode. Installer kept at $DownloadPath"',
-      '    exit $exitCode',
-      '  }',
-      '',
-      '  if (Test-Path -LiteralPath $staleMarker) {',
-      '    Remove-Item -LiteralPath $staleMarker -Force -ErrorAction SilentlyContinue',
-      '  }',
-      '',
-      '  # Prefer newly installed SaveBridgeVI.exe if present in the install directory',
-      '  Start-Sleep -Milliseconds 500',
-      '  $launchExe = $TargetExe',
-      "  $candidateInTargetDir = if ($targetDir) { Join-Path $targetDir 'SaveBridgeVI.exe' } else { $null }",
-      "  $defaultInstallExe = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\\SaveBridgeVI\\SaveBridgeVI.exe' } else { $null }",
-      '  if ($candidateInTargetDir -and (Test-Path -LiteralPath $candidateInTargetDir)) {',
-      '    $launchExe = $candidateInTargetDir',
-      '  } elseif ($defaultInstallExe -and (Test-Path -LiteralPath $defaultInstallExe)) {',
-      '    $launchExe = $defaultInstallExe',
-      '  } elseif (-not (Test-Path -LiteralPath $launchExe)) {',
-      '    Write-SwapLog "ERROR: Installed executable not found after Inno Setup (checked $TargetExe and $defaultInstallExe)"',
-      '    exit 2',
-      '  }',
-      '',
-      '  $launchDir = Split-Path -Parent $launchExe',
-      '  Update-SaveBridgeShortcuts -NewTarget $launchExe',
-      '',
-      '  try {',
-      '    Start-Process -FilePath $launchExe -WorkingDirectory $launchDir -ErrorAction Stop',
-      '    Write-SwapLog "Relaunched OK: $launchExe (cwd=$launchDir)"',
-      '  } catch {',
-      '    Write-SwapLog "ERROR: Relaunch failed for $launchExe`: $($_.Exception.Message)"',
-      '    exit 2',
-      '  }',
-      '',
-      '  try {',
-      '    $sysTemp = [IO.Path]::GetTempPath().ToLowerInvariant()',
-      "    if ($downloadDir -and $downloadDir.ToLowerInvariant().StartsWith($sysTemp) -and ($downloadDir -match 'savebridge_upd_')) {",
-      '      Remove-Item -LiteralPath $downloadDir -Recurse -Force -ErrorAction SilentlyContinue',
-      '    }',
-      '  } catch {}',
-      '  exit 0',
-      '}',
-      '',
-      '$prevLen = -1',
-      '$prevWriteUtc = [DateTime]::MinValue',
-      'if (Test-Path -LiteralPath $TargetExe) {',
-      '  try {',
-      '    $prevItem = Get-Item -LiteralPath $TargetExe',
-      '    $prevLen = $prevItem.Length',
-      '    $prevWriteUtc = $prevItem.LastWriteTimeUtc',
-      "    Write-SwapLog \"Previous target: $TargetExe ($prevLen bytes, mtimeUtc=$($prevWriteUtc.ToString('o')))\"",
-      '  } catch {}',
-      '}',
-      '',
-      '# 3b. Copy downloaded portable executable over exact target path (up to 20 attempts, 500ms apart)',
-      '$copied = $false',
-      '$lastError = $null',
-      'for ($attempt = 1; $attempt -le 20; $attempt++) {',
-      '  try {',
-      '    if ($targetDir -and -not (Test-Path -LiteralPath $targetDir)) {',
-      '      New-Item -ItemType Directory -Path $targetDir -Force | Out-Null',
-      '    }',
-      '    if (($attempt -ge 2) -and (Test-Path -LiteralPath $TargetExe)) {',
-      '      try { Remove-Item -LiteralPath $TargetExe -Force -ErrorAction Stop } catch {}',
-      '    }',
-      '    Copy-Item -LiteralPath $DownloadPath -Destination $TargetExe -Force -ErrorAction Stop',
-      '    if (Test-Path -LiteralPath $TargetExe) {',
-      '      $newItem = Get-Item -LiteralPath $TargetExe',
-      '      if ($newItem.Length -gt 0 -and $newItem.Length -eq $srcLen) {',
-      '        $copied = $true',
-      "        Write-SwapLog \"Swap OK on attempt $attempt`: $TargetExe ($($newItem.Length) bytes, mtimeUtc=$($newItem.LastWriteTimeUtc.ToString('o')), prevBytes=$prevLen, mtimeChanged=$($newItem.LastWriteTimeUtc -ne $prevWriteUtc))\"",
-      '        break',
-      '      }',
-      '      $lastError = "Size mismatch after copy (expected $srcLen, got $($newItem.Length))"',
-      '    } else {',
-      '      $lastError = "Target executable missing after copy"',
-      '    }',
-      '  } catch {',
-      '    $lastError = $_.Exception.Message',
-      '  }',
-      '  Write-SwapLog "Copy attempt $attempt/20 failed: $lastError"',
-      '  Start-Sleep -Milliseconds 500',
-      '}',
-      '',
-      'if (-not $copied) {',
-      '  Write-SwapLog "ERROR: failed to copy $DownloadPath to $TargetExe after 20 attempts. Last error: $lastError. Download kept at $DownloadPath"',
+      '# 3. Run NSIS SaveBridgeVI-Setup.exe silently in place (/S) and wait for completion',
+      '$exitCode = -1',
+      'try {',
+      '  Write-SwapLog "Running NSIS installer silently: $DownloadPath /S"',
+      "  $proc = Start-Process -FilePath $DownloadPath -ArgumentList '/S' -Wait -PassThru -ErrorAction Stop",
+      '  $exitCode = $proc.ExitCode',
+      '  Write-SwapLog "NSIS installer finished with exit code $exitCode"',
+      '} catch {',
+      '  Write-SwapLog "ERROR: NSIS installer launch failed: $($_.Exception.Message)"',
       '  exit 1',
+      '}',
+      '',
+      'if ($exitCode -ne 0) {',
+      '  Write-SwapLog "ERROR: NSIS installer failed with exit code $exitCode. Installer kept at $DownloadPath"',
+      '  exit $exitCode',
       '}',
       '',
       'if (Test-Path -LiteralPath $staleMarker) {',
       '  Remove-Item -LiteralPath $staleMarker -Force -ErrorAction SilentlyContinue',
       '}',
       '',
-      '# 4. Repair any Desktop or Start Menu SaveBridge/SaveBridgeVI shortcuts pointing elsewhere',
-      'Update-SaveBridgeShortcuts -NewTarget $TargetExe',
+      '# 4. Resolve installed executable (prefer SaveBridgeVI.exe inside install folder)',
+      'Start-Sleep -Milliseconds 500',
+      '$launchExe = $TargetExe',
+      " $candidateInTargetDir = if ($targetDir) { Join-Path $targetDir 'SaveBridgeVI.exe' } else { $null }",
+      " $defaultInstallExe = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\\SaveBridgeVI\\SaveBridgeVI.exe' } else { $null }",
+      'if ($candidateInTargetDir -and (Test-Path -LiteralPath $candidateInTargetDir)) {',
+      '  $launchExe = $candidateInTargetDir',
+      '} elseif ($defaultInstallExe -and (Test-Path -LiteralPath $defaultInstallExe)) {',
+      '  $launchExe = $defaultInstallExe',
+      '} elseif (-not (Test-Path -LiteralPath $launchExe)) {',
+      '  Write-SwapLog "ERROR: Installed executable not found after NSIS setup (checked $TargetExe and $defaultInstallExe)"',
+      '  exit 2',
+      '}',
       '',
-      '# 5. Always relaunch the exact swapped executable with its own working directory',
+      '$launchDir = Split-Path -Parent $launchExe',
+      'Update-SaveBridgeShortcuts -NewTarget $launchExe',
+      '',
+      '# 5. Relaunch the installed executable from its own folder',
       'try {',
-      '  Start-Process -FilePath $TargetExe -WorkingDirectory $targetDir -ErrorAction Stop',
-      '  Write-SwapLog "Relaunched OK: $TargetExe (cwd=$targetDir)"',
+      '  Start-Process -FilePath $launchExe -WorkingDirectory $launchDir -ErrorAction Stop',
+      '  Write-SwapLog "Relaunched OK: $launchExe (cwd=$launchDir)"',
       '} catch {',
-      '  Write-SwapLog "ERROR: Relaunch failed for $TargetExe`: $($_.Exception.Message)"',
+      '  Write-SwapLog "ERROR: Relaunch failed for $launchExe`: $($_.Exception.Message)"',
       '  exit 2',
       '}',
       '',
@@ -1697,13 +1546,11 @@ function registerIpcHandlers(mainWindow) {
     fs.writeFileSync(scriptPath, psContent, 'utf-8');
     sendStatus({
       phase: 'installing',
-      message: isSetupInstaller
-        ? 'Running SaveBridgeVI-Setup installer silently and restarting...'
-        : 'Swapping executable and restarting...',
+      message: 'Running SaveBridgeVI-Setup.exe silently and restarting...',
       progress: 100,
     });
     log(
-      `Launching hidden PowerShell updater (${updateMode}): ${scriptPath} | oldPid=${pid} | oldVersion=${oldVersionTag} | expectedTag=${targetTag || 'unknown'} | downloadPath=${newExe} -> targetExe=${targetExe} (cwd=${targetExeDir}, preserving ${DATA_DIR})`
+      `Launching hidden PowerShell NSIS updater: ${scriptPath} | oldPid=${pid} | oldVersion=${oldVersionTag} | expectedTag=${targetTag || 'unknown'} | installer=${dlPath} -> targetExe=${targetExe} (cwd=${targetExeDir}, preserving ${DATA_DIR})`
     );
 
     const updater = spawn(
@@ -1720,15 +1567,13 @@ function registerIpcHandlers(mainWindow) {
         '-OldPid',
         String(pid),
         '-DownloadPath',
-        newExe,
+        dlPath,
         '-TargetExe',
         targetExe,
         '-ExpectedTag',
         targetTag || 'unknown',
         '-LogPath',
         LOG_FILE,
-        '-Mode',
-        updateMode,
       ],
       {
         detached: true,
@@ -1738,7 +1583,7 @@ function registerIpcHandlers(mainWindow) {
     );
     updater.unref();
     setTimeout(() => app.quit(), 400);
-    return { ok: true, mode: updateMode, targetExe };
+    return { ok: true, mode: 'installer', targetExe };
   });
 }
 
@@ -1746,7 +1591,7 @@ function createMainWindow() {
   ensureDataDirs();
   reconcileLastInstalledTag();
   log(
-    `Starting ${APP_NAME} ${getAppVersionTag()} (source=${getVersionSource()}, packaged=${app.isPackaged}, portable=${isPortableExecutable()}, exe=${getRunningExecutablePath()})`
+    `Starting ${APP_NAME} ${getAppVersionTag()} (source=${getVersionSource()}, packaged=${app.isPackaged}, exe=${getRunningExecutablePath()})`
   );
 
   const iconPath = path.join(__dirname, '..', 'build', 'icon.ico');

@@ -143,31 +143,28 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
         const m = /(?:^|[-_.\s])v?(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|pre)\.?[0-9A-Za-z]*)?)(?=$|[-_.\s])/i.exec(name);
         return m ? m[1].replace(/^[vV]+/, '').trim() : null;
       };
+      const isSetupExe = (name: string) => {
+        const lower = name.toLowerCase();
+        return lower.endsWith('.exe') && lower.includes('setup') && !lower.includes('portable');
+      };
       const exactMatch = assets.filter((a) => {
         const n = String(a.name || '').trim();
+        if (!isSetupExe(n)) return false;
         const v = extractVer(n);
         return Boolean(v && latestRaw && !isNewer(v, latestRaw) && !isNewer(latestRaw, v));
       });
       const unversioned = assets.filter((a) => {
         const n = String(a.name || '').trim();
-        return !extractVer(n) && (n.toLowerCase().endsWith('.exe') || n.toLowerCase().endsWith('.zip'));
+        return isSetupExe(n) && !extractVer(n);
       });
-      const pickFrom = (pool: typeof assets) =>
-        pool.find((a) => {
-          const n = String(a.name || '').toLowerCase();
-          return n.includes('portable') && !n.includes('setup') && n.endsWith('.exe');
-        }) ??
-        pool.find((a) => {
-          const n = String(a.name || '').toLowerCase();
-          return !n.includes('setup') && n.endsWith('.exe');
-        }) ??
-        pool.find((a) => String(a.name || '').toLowerCase().endsWith('.zip')) ??
-        pool.find((a) => {
-          const n = String(a.name || '').toLowerCase();
-          return n.includes('setup') && n.endsWith('.exe');
-        }) ??
+      const isCanonical = (a: (typeof assets)[number]) =>
+        String(a.name || '').trim().toLowerCase() === 'savebridgevi-setup.exe';
+      const best =
+        exactMatch.find(isCanonical) ??
+        exactMatch[0] ??
+        unversioned.find(isCanonical) ??
+        unversioned[0] ??
         null;
-      const best = pickFrom(exactMatch) ?? pickFrom(unversioned);
       const hasUpdate = Boolean(latestRaw) && isNewer(latestRaw, BUILD_VERSION_TAG);
 
       setUpdateResult({
@@ -177,7 +174,7 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
         hasUpdate,
         assetWarning:
           hasUpdate && !best
-            ? `Release ${latestTag} has no matching ${latestTag} build asset. Refusing to download a mismatched older version.`
+            ? `Release ${latestTag} has no matching SaveBridgeVI-Setup.exe installer. Refusing to download a mismatched asset.`
             : null,
         releaseName: String(release.name || latestTag || ''),
         releaseUrl: String(release.html_url || RELEASES_PAGE_URL),
@@ -306,7 +303,7 @@ export function DesktopUpdateModal({ open, onClose }: DesktopUpdateModalProps) {
                 <span className="text-[#8b96a7]">Running version:</span>
                 <span className="font-mono font-semibold text-emerald-300">
                   {displayVersion}
-                  {appInfo?.isPortable ? ' (portable)' : desktop && appInfo ? ' (installed)' : ''}
+                  {desktop && appInfo ? ' (installed)' : ''}
                 </span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">

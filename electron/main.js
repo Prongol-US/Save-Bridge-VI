@@ -1421,56 +1421,44 @@ function registerIpcHandlers(mainWindow) {
       log(`Recorded lastInstalledTag=${targetTag} in ${CONFIG_FILE}`);
     }
 
-    // Release asset is a Setup.exe installer — launch silently and restart
-    if (assetName.toLowerCase().includes('setup') && assetName.toLowerCase().endsWith('.exe')) {
-      sendStatus({
-        phase: 'installing',
-        message: 'Launching SaveBridgeVI-Setup installer...',
-        progress: 100,
-      });
-      log(`Launching silent installer update: ${dlPath} (oldVersion=${oldVersionTag}, targetVersion=${targetTag || 'unknown'})`);
-      const child = spawn(
-        dlPath,
-        ['/SILENT', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS'],
-        { detached: true, stdio: 'ignore' }
-      );
-      child.unref();
-      setTimeout(() => app.quit(), 400);
-      return { ok: true, mode: 'installer' };
-    }
-
-    // Portable/standalone .exe or .zip swap after exit
+    const isSetupInstaller =
+      assetName.toLowerCase().includes('setup') && assetName.toLowerCase().endsWith('.exe');
+    let updateMode = isSetupInstaller ? 'installer' : 'portable';
     let newExe = dlPath;
-    if (assetName.toLowerCase().endsWith('.zip')) {
-      sendStatus({ phase: 'extracting', message: 'Extracting release archive...', progress: 100 });
-      const extractDir = path.join(tmpDir, 'extracted');
-      fs.mkdirSync(extractDir, { recursive: true });
-      await new Promise((resolve, reject) => {
-        const ps = spawn(
-          'powershell.exe',
-          [
-            '-NoProfile',
-            '-NonInteractive',
-            '-Command',
-            `Expand-Archive -LiteralPath '${dlPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
-          ],
-          { windowsHide: true }
-        );
-        ps.on('close', (code) =>
-          code === 0 ? resolve() : reject(new Error(`Archive extraction exited with code ${code}.`))
-        );
-        ps.on('error', reject);
-      });
-      const foundExe = findExeRecursive(extractDir);
-      if (!foundExe) {
-        throw new Error('No .exe found inside the downloaded release archive.');
-      }
-      newExe = foundExe;
-    }
 
-    const newStat = fs.statSync(newExe);
-    if (!newStat.isFile() || newStat.size <= 0) {
-      throw new Error('Extracted update executable is empty or missing.');
+    if (!isSetupInstaller) {
+      // Portable/standalone .exe or .zip swap after exit
+      if (assetName.toLowerCase().endsWith('.zip')) {
+        sendStatus({ phase: 'extracting', message: 'Extracting release archive...', progress: 100 });
+        const extractDir = path.join(tmpDir, 'extracted');
+        fs.mkdirSync(extractDir, { recursive: true });
+        await new Promise((resolve, reject) => {
+          const ps = spawn(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              `Expand-Archive -LiteralPath '${dlPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`,
+            ],
+            { windowsHide: true }
+          );
+          ps.on('close', (code) =>
+            code === 0 ? resolve() : reject(new Error(`Archive extraction exited with code ${code}.`))
+          );
+          ps.on('error', reject);
+        });
+        const foundExe = findExeRecursive(extractDir);
+        if (!foundExe) {
+          throw new Error('No .exe found inside the downloaded release archive.');
+        }
+        newExe = foundExe;
+      }
+
+      const newStat = fs.statSync(newExe);
+      if (!newStat.isFile() || newStat.size <= 0) {
+        throw new Error('Extracted update executable is empty or missing.');
+      }
     }
 
     const targetExeDir = path.dirname(targetExe);
@@ -1483,7 +1471,8 @@ function registerIpcHandlers(mainWindow) {
       '  [Parameter(Mandatory=$true)][string]$DownloadPath,',
       '  [Parameter(Mandatory=$true)][string]$TargetExe,',
       '  [Parameter(Mandatory=$true)][string]$ExpectedTag,',
-      '  [Parameter(Mandatory=$true)][string]$LogPath',
+      '  [Parameter(Mandatory=$true)][string]$LogPath,',
+      "  [string]$Mode = 'portable'",
       ')',
       '',
       "$ErrorActionPreference = 'Continue'",
@@ -1539,7 +1528,7 @@ function registerIpcHandlers(mainWindow) {
       '$downloadDir = Split-Path -Parent $DownloadPath',
       '$staleMarker = Join-Path ([IO.Path]::GetTempPath()) "savebridge_update_marker.json"',
       '',
-      'Write-SwapLog "Swap started: oldPid=$OldPid expectedTag=$ExpectedTag targetExe=$TargetExe downloadPath=$DownloadPath"',
+      'Write-SwapLog "Update started: mode=$Mode oldPid=$OldPid expectedTag=$ExpectedTag targetExe=$TargetExe downloadPath=$DownloadPath"',
       '',
       'if (-not (Test-Path -LiteralPath $DownloadPath)) {',
       '  Write-SwapLog "ERROR: DownloadPath does not exist: $DownloadPath"',
@@ -1557,7 +1546,7 @@ function registerIpcHandlers(mainWindow) {
       '} catch {}',
       '',
       'for ($i = 1; $i -le 30; $i++) {',
-      "  $running = @()",
+      '  $running = @()',
       "  $running += @(Get-Process -Name 'SaveBridge' -ErrorAction SilentlyContinue)",
       "  $running += @(Get-Process -Name 'SaveBridgeVI' -ErrorAction SilentlyContinue)",
       "  $running += @(Get-Process -Name 'SaveBridge*' -ErrorAction SilentlyContinue)",
@@ -1575,6 +1564,63 @@ function registerIpcHandlers(mainWindow) {
       '# 2. Pause so Windows releases file locks on the target executable',
       'Start-Sleep -Seconds 1',
       '',
+      "if ($Mode -eq 'installer') {",
+      '  # 3a. Run Inno Setup installer silently and wait for completion',
+      "  $innoArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS')",
+      '  $exitCode = -1',
+      '  try {',
+      "    Write-SwapLog \"Running Inno Setup: $DownloadPath $($innoArgs -join ' ')\"",
+      '    $proc = Start-Process -FilePath $DownloadPath -ArgumentList $innoArgs -Wait -PassThru -ErrorAction Stop',
+      '    $exitCode = $proc.ExitCode',
+      '    Write-SwapLog "Inno Setup finished with exit code $exitCode"',
+      '  } catch {',
+      '    Write-SwapLog "ERROR: Inno Setup launch failed: $($_.Exception.Message)"',
+      '    exit 1',
+      '  }',
+      '',
+      '  if ($exitCode -ne 0) {',
+      '    Write-SwapLog "ERROR: Inno Setup failed with exit code $exitCode. Installer kept at $DownloadPath"',
+      '    exit $exitCode',
+      '  }',
+      '',
+      '  if (Test-Path -LiteralPath $staleMarker) {',
+      '    Remove-Item -LiteralPath $staleMarker -Force -ErrorAction SilentlyContinue',
+      '  }',
+      '',
+      '  # Prefer newly installed SaveBridgeVI.exe if present in the install directory',
+      '  Start-Sleep -Milliseconds 500',
+      '  $launchExe = $TargetExe',
+      "  $candidateInTargetDir = if ($targetDir) { Join-Path $targetDir 'SaveBridgeVI.exe' } else { $null }",
+      "  $defaultInstallExe = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\\SaveBridgeVI\\SaveBridgeVI.exe' } else { $null }",
+      '  if ($candidateInTargetDir -and (Test-Path -LiteralPath $candidateInTargetDir)) {',
+      '    $launchExe = $candidateInTargetDir',
+      '  } elseif ($defaultInstallExe -and (Test-Path -LiteralPath $defaultInstallExe)) {',
+      '    $launchExe = $defaultInstallExe',
+      '  } elseif (-not (Test-Path -LiteralPath $launchExe)) {',
+      '    Write-SwapLog "ERROR: Installed executable not found after Inno Setup (checked $TargetExe and $defaultInstallExe)"',
+      '    exit 2',
+      '  }',
+      '',
+      '  $launchDir = Split-Path -Parent $launchExe',
+      '  Update-SaveBridgeShortcuts -NewTarget $launchExe',
+      '',
+      '  try {',
+      '    Start-Process -FilePath $launchExe -WorkingDirectory $launchDir -ErrorAction Stop',
+      '    Write-SwapLog "Relaunched OK: $launchExe (cwd=$launchDir)"',
+      '  } catch {',
+      '    Write-SwapLog "ERROR: Relaunch failed for $launchExe`: $($_.Exception.Message)"',
+      '    exit 2',
+      '  }',
+      '',
+      '  try {',
+      '    $sysTemp = [IO.Path]::GetTempPath().ToLowerInvariant()',
+      "    if ($downloadDir -and $downloadDir.ToLowerInvariant().StartsWith($sysTemp) -and ($downloadDir -match 'savebridge_upd_')) {",
+      '      Remove-Item -LiteralPath $downloadDir -Recurse -Force -ErrorAction SilentlyContinue',
+      '    }',
+      '  } catch {}',
+      '  exit 0',
+      '}',
+      '',
       '$prevLen = -1',
       '$prevWriteUtc = [DateTime]::MinValue',
       'if (Test-Path -LiteralPath $TargetExe) {',
@@ -1586,7 +1632,7 @@ function registerIpcHandlers(mainWindow) {
       '  } catch {}',
       '}',
       '',
-      '# 3. Copy downloaded executable over exact target path (up to 20 attempts, 500ms apart)',
+      '# 3b. Copy downloaded portable executable over exact target path (up to 20 attempts, 500ms apart)',
       '$copied = $false',
       '$lastError = $null',
       'for ($attempt = 1; $attempt -le 20; $attempt++) {',
@@ -1649,9 +1695,15 @@ function registerIpcHandlers(mainWindow) {
     ].join('\r\n');
 
     fs.writeFileSync(scriptPath, psContent, 'utf-8');
-    sendStatus({ phase: 'installing', message: 'Swapping executable and restarting...', progress: 100 });
+    sendStatus({
+      phase: 'installing',
+      message: isSetupInstaller
+        ? 'Running SaveBridgeVI-Setup installer silently and restarting...'
+        : 'Swapping executable and restarting...',
+      progress: 100,
+    });
     log(
-      `Launching hidden PowerShell updater: ${scriptPath} | oldPid=${pid} | oldVersion=${oldVersionTag} | expectedTag=${targetTag || 'unknown'} | downloadPath=${newExe} -> targetExe=${targetExe} (cwd=${targetExeDir}, preserving ${DATA_DIR})`
+      `Launching hidden PowerShell updater (${updateMode}): ${scriptPath} | oldPid=${pid} | oldVersion=${oldVersionTag} | expectedTag=${targetTag || 'unknown'} | downloadPath=${newExe} -> targetExe=${targetExe} (cwd=${targetExeDir}, preserving ${DATA_DIR})`
     );
 
     const updater = spawn(
@@ -1675,6 +1727,8 @@ function registerIpcHandlers(mainWindow) {
         targetTag || 'unknown',
         '-LogPath',
         LOG_FILE,
+        '-Mode',
+        updateMode,
       ],
       {
         detached: true,
@@ -1684,7 +1738,7 @@ function registerIpcHandlers(mainWindow) {
     );
     updater.unref();
     setTimeout(() => app.quit(), 400);
-    return { ok: true, mode: 'portable', targetExe };
+    return { ok: true, mode: updateMode, targetExe };
   });
 }
 

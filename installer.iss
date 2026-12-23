@@ -1,6 +1,6 @@
 #define MyAppName "Save-Bridge-VI"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.1"
+  #define MyAppVersion "0.0.0"
 #endif
 #define MyAppExeName "SaveBridgeVI.exe"
 
@@ -8,6 +8,12 @@
 AppId={{8F3B2E1A-6C4D-4E9B-A123-7D8E9F0A1B2C}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+VersionInfoProductTextVersion={#MyAppVersion}
+VersionInfoDescription={#MyAppName} Setup ({#MyAppVersion})
+#ifdef MyAppNumericVersion
+VersionInfoVersion={#MyAppNumericVersion}
+#endif
 AppPublisher=Prongol-US
 AppPublisherURL=https://github.com/Prongol-US/Save-Bridge-VI
 DefaultDirName={localappdata}\Programs\SaveBridgeVI
@@ -21,7 +27,8 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
-RestartApplications=yes
+CloseApplicationsFilter=*.exe
+RestartApplications=no
 
 [Files]
 Source: "release\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

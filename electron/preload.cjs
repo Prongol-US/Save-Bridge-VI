@@ -21,6 +21,18 @@ contextBridge.exposeInMainWorld('saveBridgeDesktop', {
   readPortFolderFiles: (payload) => ipcRenderer.invoke('sb:read-port-folder-files', payload),
   exportToPortProfile: (payload) => ipcRenderer.invoke('sb:export-to-port-profile', payload),
   openPortFolder: (payload) => ipcRenderer.invoke('sb:open-port-folder', payload),
+  getSupportedGames: () => ipcRenderer.invoke('sb:get-supported-games'),
+  getXboxAccounts: () => ipcRenderer.invoke('sb:get-xbox-accounts'),
+  selectXboxAccount: (payload) => ipcRenderer.invoke('sb:select-xbox-account', payload),
+  browseXboxSaveSource: (payload) => ipcRenderer.invoke('sb:browse-xbox-save-source', payload),
+  locateOrOpenSaveGarage: (payload) => ipcRenderer.invoke('sb:locate-or-open-save-garage', payload),
+  pullXboxCloudSave: (payload) => ipcRenderer.invoke('sb:pull-xbox-cloud-save', payload),
+  runXboxToPortPipeline: (payload) => ipcRenderer.invoke('sb:run-xbox-to-port-pipeline', payload),
+  onXboxPipelineStatus: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('sb:xbox-pipeline-status', handler);
+    return () => ipcRenderer.removeListener('sb:xbox-pipeline-status', handler);
+  },
   checkForUpdates: () => ipcRenderer.invoke('sb:check-for-updates'),
   downloadAndApplyUpdate: (downloadUrl, assetName, targetTag) =>
     ipcRenderer.invoke('sb:download-and-apply-update', { downloadUrl, assetName, targetTag }),

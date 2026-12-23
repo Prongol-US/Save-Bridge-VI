@@ -30,7 +30,18 @@ import type {
   SaveSlotMapping,
   WorkspaceTab,
 } from './types/save';
-import type { PortFolderInspection, PortProfile } from './types/desktop';
+import type {
+  PortFolderInspection,
+  PortProfile,
+  XboxAccountInfo,
+  XboxPipelineResult,
+  XboxPipelineStatusPayload,
+} from './types/desktop';
+import {
+  DEFAULT_GAME_ID,
+  DEFAULT_SUPPORTED_GAMES,
+  type SupportedGame,
+} from './lib/gameRegistry';
 import { Header } from './components/Header';
 import { DropZones } from './components/DropZones';
 import { SlotMappingTable } from './components/SlotMappingTable';
@@ -43,6 +54,7 @@ import { ReverseOutputTreeView } from './components/ReverseOutputTreeView';
 import { GuideView } from './components/GuideView';
 import { DesktopUpdateModal } from './components/DesktopUpdateModal';
 import { PortDestinationsPanel } from './components/PortDestinationsPanel';
+import { XboxCloudImportPanel } from './components/XboxCloudImportPanel';
 import {
   getCandidateFileById,
   getSelectedReferenceVersion,
@@ -138,6 +150,21 @@ export default function App() {
   const scanSeqRef = useRef(0);
   const slotsRef = useRef<SaveSlotMapping[]>([]);
   slotsRef.current = slots;
+
+  // === Xbox App Account Selector & Automated Pull-to-Port state ===
+  const [supportedGames, setSupportedGames] = useState<SupportedGame[]>(DEFAULT_SUPPORTED_GAMES);
+  const [selectedGameId, setSelectedGameId] = useState<string>(DEFAULT_GAME_ID);
+  const [xboxAccounts, setXboxAccounts] = useState<XboxAccountInfo[]>([]);
+  const [selectedXboxAccountId, setSelectedXboxAccountId] = useState<string | null>(null);
+  const [xboxAppDetected, setXboxAppDetected] = useState(false);
+  const [isScanningXboxAccounts, setIsScanningXboxAccounts] = useState(false);
+  const [saveGarageDetected, setSaveGarageDetected] = useState(false);
+  const [saveGaragePath, setSaveGaragePath] = useState<string | null>(null);
+  const [manualXboxSourcePath, setManualXboxSourcePath] = useState<string | null>(null);
+  const [xboxPipelineStatus, setXboxPipelineStatus] = useState<XboxPipelineStatusPayload | null>(null);
+  const [isRunningXboxPipeline, setIsRunningXboxPipeline] = useState(false);
+  const [xboxPipelineError, setXboxPipelineError] = useState<string | null>(null);
+  const [xboxPipelineResult, setXboxPipelineResult] = useState<XboxPipelineResult | null>(null);
 
   const enrichSlots = useCallback(
     async (
@@ -518,6 +545,254 @@ export default function App() {
       cancelled = true;
     };
   }, [scanAndLoadProfileReference]);
+
+  // Load game registry & signed-in Xbox accounts once on desktop startup
+  const refreshXboxAccounts = useCallback(async () => {
+    const desktop = window.saveBridgeDesktop;
+    if (!desktop) return;
+    setIsScanningXboxAccounts(true);
+    try {
+      const [gamesRes, accountsRes] = await Promise.all([
+        desktop.getSupportedGames(),
+        desktop.getXboxAccounts(),
+      ]);
+      if (Array.isArray(gamesRes) && gamesRes.length > 0) {
+        setSupportedGames(gamesRes);
+      }
+      setXboxAccounts(accountsRes.accounts);
+      setXboxAppDetected(accountsRes.xboxAppDetected);
+      setSelectedXboxAccountId(accountsRes.selectedAccountId);
+      setSelectedGameId(accountsRes.selectedGameId || DEFAULT_GAME_ID);
+      setSaveGarageDetected(accountsRes.saveGarageDetected);
+      setSaveGaragePath(accountsRes.saveGaragePath);
+    } catch {
+      // Keep app usable even if Xbox cache scan fails
+    } finally {
+      setIsScanningXboxAccounts(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    void refreshXboxAccounts();
+  }, [isDesktop, refreshXboxAccounts]);
+
+  useEffect(() => {
+    const desktop = window.saveBridgeDesktop;
+    if (!desktop) return;
+    return desktop.onXboxPipelineStatus((payload) => {
+      setXboxPipelineStatus(payload);
+    });
+  }, []);
+
+  const handleSelectXboxGame = useCallback(
+    async (gameId: string) => {
+      const target = supportedGames.find((g) => g.id === gameId);
+      if (!target || !target.enabled) return;
+      setSelectedGameId(target.id);
+      const desktop = window.saveBridgeDesktop;
+      if (desktop) {
+        await desktop.selectXboxAccount({
+          accountId: selectedXboxAccountId,
+          gameId: target.id,
+        });
+      }
+    },
+    [supportedGames, selectedXboxAccountId]
+  );
+
+  const handleSelectXboxAccount = useCallback(
+    async (accountId: string) => {
+      setSelectedXboxAccountId(accountId || null);
+      const desktop = window.saveBridgeDesktop;
+      if (desktop) {
+        await desktop.selectXboxAccount({
+          accountId: accountId || null,
+          gameId: selectedGameId,
+        });
+      }
+    },
+    [selectedGameId]
+  );
+
+  const handleSelectManualXboxSource = useCallback(async (mode: 'folder' | 'file') => {
+    const desktop = window.saveBridgeDesktop;
+    if (!desktop) return;
+    setXboxPipelineError(null);
+    const res = await desktop.browseXboxSaveSource({ mode });
+    if (!res.cancelled && res.sourcePath) {
+      setManualXboxSourcePath(res.sourcePath);
+      setXboxPipelineResult(null);
+    }
+  }, []);
+
+  const handleOpenSaveGarage = useCallback(async (action: 'open' | 'browse') => {
+    const desktop = window.saveBridgeDesktop;
+    if (!desktop) return;
+    setXboxPipelineError(null);
+    const res = await desktop.locateOrOpenSaveGarage({ action });
+    if (res.path) {
+      setSaveGarageDetected(true);
+      setSaveGaragePath(res.path);
+    }
+    if (!res.ok && !res.cancelled && res.error) {
+      setXboxPipelineError(`Could not open Save Garage: ${res.error}`);
+    }
+  }, []);
+
+  const handleRunXboxToPortPipeline = useCallback(async () => {
+    const desktop = window.saveBridgeDesktop;
+    const targetProfile = portProfiles.find((p) => p.id === activePortProfileId) ?? null;
+    if (!desktop || !targetProfile) return;
+
+    setIsRunningXboxPipeline(true);
+    setXboxPipelineError(null);
+    setXboxPipelineResult(null);
+    setXboxPipelineStatus({
+      step: 1,
+      totalSteps: 4,
+      phase: 'pulling',
+      message: 'Locating synced Xbox cloud save...',
+    });
+
+    try {
+      // Steps 1 & 2: Read-only pull from Xbox WGS/manual source + immediate raw backup
+      const pulled = await desktop.pullXboxCloudSave({
+        accountId: selectedXboxAccountId,
+        gameId: selectedGameId,
+        manualSourcePath: manualXboxSourcePath,
+      });
+
+      // Step 3: Convert pulled save through Save-Bridge-VI's existing mapping/conversion pipeline
+      setXboxPipelineStatus({
+        step: 3,
+        totalSteps: 4,
+        phase: 'converting',
+        message: 'Converting pulled Xbox save using reference save...',
+      });
+
+      let ingested: IngestedFile[] = [];
+      if (pulled.archiveData) {
+        const zip = await JSZip.loadAsync(pulled.archiveData);
+        for (const zEntry of Object.values(zip.files)) {
+          if (zEntry.dir) continue;
+          if (zEntry.name.toLowerCase().includes('__macosx/')) continue;
+          const bytes = await zEntry.async('uint8array');
+          const parts = normalizePath(zEntry.name).split('/').filter(Boolean);
+          const leafName = parts[parts.length - 1] || zEntry.name;
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          const file = new File([copy.buffer], leafName, {
+            lastModified: zEntry.date ? zEntry.date.getTime() : Date.now(),
+          });
+          ingested.push({
+            path: normalizePath(zEntry.name),
+            name: leafName,
+            file,
+            size: file.size,
+          });
+        }
+      } else {
+        ingested = pulled.files.map((item) => {
+          const copy = new Uint8Array(item.data.byteLength);
+          copy.set(item.data);
+          const file = new File([copy.buffer], item.name, {
+            lastModified: item.modifiedMs || Date.now(),
+          });
+          return {
+            path: normalizePath(item.relativePath),
+            name: item.name,
+            file,
+            size: file.size,
+          };
+        });
+      }
+
+      if (ingested.length === 0) {
+        throw new Error('The pulled Xbox save source contained no files to convert.');
+      }
+
+      // Reuse exact existing parser + enricher + exporter pipeline
+      const { slots: parsedSlots, rootMetadata: meta } = await parseSaveGarageFiles(
+        ingested,
+        refSlots
+      );
+      const enriched = await enrichSlots(parsedSlots, refSlots);
+      setSourceFiles(ingested);
+      setSlots(enriched);
+      setRootMetadata(meta);
+      setSelectedSlotId(enriched[0]?.id ?? null);
+
+      const referenceUsed =
+        portFolderInspection?.recommendedReference?.name || refRootFolder || 'none';
+
+      let convertedEntries;
+      if (enriched.some((s) => s.included)) {
+        const folderBase = targetProfile.folderPath
+          .replace(/[\\/]+$/, '')
+          .split(/[\\/]/)
+          .pop()
+          ?.toLowerCase();
+        const effectiveOptions: ExportOptions =
+          exportOptions.includeRootFolder &&
+          exportOptions.rootFolderName.trim() &&
+          folderBase &&
+          exportOptions.rootFolderName.trim().toLowerCase() === folderBase
+            ? { ...exportOptions, includeRootFolder: false }
+            : exportOptions;
+
+        const collected = await collectPortOutputEntries(enriched, refSlots, effectiveOptions);
+        convertedEntries = collected.entries;
+      } else {
+        // Fallback: preserve raw pulled layout if no Save Garage slot pattern was matched
+        convertedEntries = await Promise.all(
+          ingested.map(async (f) => ({
+            relativePath: f.path,
+            kind: 'file' as const,
+            data: new Uint8Array(await f.file.arrayBuffer()),
+          }))
+        );
+      }
+
+      // Step 4: Pre-overwrite backup + atomic write (.tmp -> verify non-zero -> rename) into destination port folder
+      const result = await desktop.runXboxToPortPipeline({
+        accountId: selectedXboxAccountId,
+        gameId: selectedGameId,
+        portProfileId: targetProfile.id,
+        convertedEntries,
+        rawBackupPath: pulled.backupPath,
+        rawBackupName: pulled.backupName,
+        sourcePathUsed: pulled.sourcePath,
+        referenceUsed,
+      });
+
+      setPortProfiles(result.profiles);
+      setXboxPipelineResult(result);
+
+      const updatedInspection = await desktop.inspectPortFolder({
+        folderPath: result.destinationPath,
+      });
+      setPortFolderInspection(updatedInspection);
+    } catch (err) {
+      setXboxPipelineError(
+        err instanceof Error ? err.message : 'Xbox-to-Port pipeline failed.'
+      );
+      setXboxPipelineStatus(null);
+    } finally {
+      setIsRunningXboxPipeline(false);
+    }
+  }, [
+    portProfiles,
+    activePortProfileId,
+    selectedXboxAccountId,
+    selectedGameId,
+    manualXboxSourcePath,
+    refSlots,
+    enrichSlots,
+    portFolderInspection,
+    refRootFolder,
+    exportOptions,
+  ]);
 
   const handleSelectPortProfile = useCallback(
     async (profileId: string) => {
@@ -1416,6 +1691,33 @@ export default function App() {
               onOpenFolder={handleOpenPortFolder}
               onBrowseFolder={handleBrowsePortFolder}
               onPortToActiveProfile={() => void handlePortToActiveProfile()}
+            />
+
+            <XboxCloudImportPanel
+              isDesktop={isDesktop}
+              games={supportedGames}
+              selectedGameId={selectedGameId}
+              accounts={xboxAccounts}
+              selectedAccountId={selectedXboxAccountId}
+              xboxAppDetected={xboxAppDetected}
+              isScanningAccounts={isScanningXboxAccounts}
+              saveGarageDetected={saveGarageDetected}
+              saveGaragePath={saveGaragePath}
+              activeProfile={activePortProfile}
+              portFolderInspection={portFolderInspection}
+              autoRefLabel={autoRefStatus.label}
+              manualSourcePath={manualXboxSourcePath}
+              pipelineStatus={xboxPipelineStatus}
+              isRunningPipeline={isRunningXboxPipeline}
+              pipelineError={xboxPipelineError}
+              pipelineResult={xboxPipelineResult}
+              onSelectGame={(gameId) => void handleSelectXboxGame(gameId)}
+              onSelectAccount={(accountId) => void handleSelectXboxAccount(accountId)}
+              onRefreshAccounts={() => void refreshXboxAccounts()}
+              onSelectManualSource={(mode) => void handleSelectManualXboxSource(mode)}
+              onClearManualSource={() => setManualXboxSourcePath(null)}
+              onOpenSaveGarage={(action) => void handleOpenSaveGarage(action)}
+              onRunPipeline={() => void handleRunXboxToPortPipeline()}
             />
 
             <DropZones

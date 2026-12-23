@@ -90,6 +90,77 @@ export interface DesktopConfig {
   lastInstalledTag?: string | null;
   portProfiles?: PortProfile[];
   activePortProfileId?: string | null;
+  selectedXboxAccountId?: string | null;
+  selectedGameId?: string;
+  saveGaragePath?: string | null;
+}
+
+export interface XboxAccountInfo {
+  id: string;
+  gamertag: string;
+  xuid: string;
+  source: string;
+  wgsPaths: string[];
+  packageCount: number;
+}
+
+export interface XboxAccountsResult {
+  accounts: XboxAccountInfo[];
+  xboxAppDetected: boolean;
+  selectedAccountId: string | null;
+  selectedGameId: string;
+  saveGarageDetected: boolean;
+  saveGaragePath: string | null;
+}
+
+export interface XboxPulledFile {
+  relativePath: string;
+  name: string;
+  size: number;
+  modifiedMs: number;
+  data: Uint8Array;
+}
+
+export interface XboxPullResult {
+  ok: boolean;
+  gameId: string;
+  gameTitle: string;
+  accountId: string | null;
+  sourcePath: string;
+  sourceKind: 'wgs-container' | 'manual-folder' | 'manual-file';
+  bridgeUsed: string;
+  files: XboxPulledFile[];
+  archiveData: Uint8Array | null;
+  archiveName: string | null;
+  totalBytes: number;
+  backupName: string;
+  backupPath: string;
+  backupKind: 'zip' | 'folder' | 'file';
+  timestamp: string;
+}
+
+export interface XboxPipelineStatusPayload {
+  step: number;
+  totalSteps: number;
+  phase: 'pulling' | 'backing-up-raw' | 'converting' | 'placing' | 'done';
+  message: string;
+}
+
+export interface XboxPipelineResult {
+  success: boolean;
+  backupPath: string | null;
+  backupName: string | null;
+  backupKind: 'zip' | 'folder' | null;
+  rawBackupPath: string | null;
+  rawBackupName: string | null;
+  destinationPath: string;
+  profileName: string;
+  profiles: PortProfile[];
+  referenceUsed: string;
+  fileCount: number;
+  totalBytes: number;
+  sourcePath: string | null;
+  timestamp: string;
 }
 
 export interface DesktopBackupEntry {
@@ -175,6 +246,44 @@ export interface SaveBridgeDesktopAPI {
     backupZipBytes?: Uint8Array | null;
   }) => Promise<PortProfileExportResult>;
   openPortFolder: (payload: { folderPath: string }) => Promise<{ ok: boolean; error: string | null }>;
+  getSupportedGames: () => Promise<import('../lib/gameRegistry').SupportedGame[]>;
+  getXboxAccounts: () => Promise<XboxAccountsResult>;
+  selectXboxAccount: (payload: {
+    accountId: string | null;
+    gameId?: string;
+  }) => Promise<{ selectedAccountId: string | null; selectedGameId: string }>;
+  browseXboxSaveSource: (payload?: { mode?: 'folder' | 'file' }) => Promise<{
+    cancelled: boolean;
+    sourcePath: string | null;
+    kind: 'folder' | 'file' | null;
+  }>;
+  locateOrOpenSaveGarage: (payload?: { action?: 'open' | 'browse' }) => Promise<{
+    ok: boolean;
+    cancelled: boolean;
+    path: string | null;
+    opened: boolean;
+    openedReleasesPage?: boolean;
+    releasesUrl?: string;
+    error?: string | null;
+  }>;
+  pullXboxCloudSave: (payload: {
+    accountId?: string | null;
+    gameId?: string;
+    manualSourcePath?: string | null;
+  }) => Promise<XboxPullResult>;
+  runXboxToPortPipeline: (payload: {
+    accountId?: string | null;
+    gameId?: string;
+    portProfileId: string;
+    manualSourcePath?: string | null;
+    convertedEntries?: PortExportEntry[];
+    rawBackupPath?: string | null;
+    rawBackupName?: string | null;
+    sourcePathUsed?: string | null;
+    referenceUsed?: string | null;
+    backupZipBytes?: Uint8Array | null;
+  }) => Promise<XboxPipelineResult>;
+  onXboxPipelineStatus: (callback: (payload: XboxPipelineStatusPayload) => void) => () => void;
   checkForUpdates: () => Promise<UpdateCheckResult>;
   downloadAndApplyUpdate: (
     downloadUrl: string,

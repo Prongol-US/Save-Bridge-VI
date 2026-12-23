@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_GAME_ID, getGameById, getSupportedGames } from './gameRegistry.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -187,6 +188,12 @@ function loadConfig() {
           : null;
       const activePortProfileId =
         rawActive && portProfiles.some((p) => p.id === rawActive) ? rawActive : null;
+      const rawGameId =
+        typeof parsed.selectedGameId === 'string' && parsed.selectedGameId.trim()
+          ? parsed.selectedGameId.trim().toLowerCase()
+          : DEFAULT_GAME_ID;
+      const gameEntry = getGameById(rawGameId);
+      const selectedGameId = gameEntry && gameEntry.enabled ? gameEntry.id : DEFAULT_GAME_ID;
       return {
         last_backup: typeof parsed.last_backup === 'string' ? parsed.last_backup : null,
         auto_backup: typeof parsed.auto_backup === 'boolean' ? parsed.auto_backup : true,
@@ -196,6 +203,15 @@ function loadConfig() {
             : null,
         portProfiles,
         activePortProfileId,
+        selectedXboxAccountId:
+          typeof parsed.selectedXboxAccountId === 'string' && parsed.selectedXboxAccountId.trim()
+            ? parsed.selectedXboxAccountId.trim()
+            : null,
+        selectedGameId,
+        saveGaragePath:
+          typeof parsed.saveGaragePath === 'string' && parsed.saveGaragePath.trim()
+            ? parsed.saveGaragePath.trim()
+            : null,
       };
     } catch {
       // Fall through to recreate default
@@ -207,6 +223,9 @@ function loadConfig() {
     lastInstalledTag: null,
     portProfiles: [],
     activePortProfileId: null,
+    selectedXboxAccountId: null,
+    selectedGameId: DEFAULT_GAME_ID,
+    saveGaragePath: null,
   };
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(defaults, null, 2), 'utf-8');
   return defaults;
@@ -228,6 +247,14 @@ function saveConfig(patch) {
     candidateActive && nextProfiles.some((p) => p.id === candidateActive)
       ? candidateActive
       : null;
+  const rawNextGame =
+    patch && 'selectedGameId' in patch
+      ? typeof patch.selectedGameId === 'string' && patch.selectedGameId.trim()
+        ? patch.selectedGameId.trim().toLowerCase()
+        : DEFAULT_GAME_ID
+      : current.selectedGameId;
+  const validGame = getGameById(rawNextGame);
+  const nextGameId = validGame && validGame.enabled ? validGame.id : DEFAULT_GAME_ID;
   const next = {
     last_backup:
       patch && 'last_backup' in patch
@@ -247,6 +274,19 @@ function saveConfig(patch) {
         : current.lastInstalledTag,
     portProfiles: nextProfiles,
     activePortProfileId: nextActive,
+    selectedXboxAccountId:
+      patch && 'selectedXboxAccountId' in patch
+        ? typeof patch.selectedXboxAccountId === 'string' && patch.selectedXboxAccountId.trim()
+          ? patch.selectedXboxAccountId.trim()
+          : null
+        : current.selectedXboxAccountId,
+    selectedGameId: nextGameId,
+    saveGaragePath:
+      patch && 'saveGaragePath' in patch
+        ? typeof patch.saveGaragePath === 'string' && patch.saveGaragePath.trim()
+          ? patch.saveGaragePath.trim()
+          : null
+        : current.saveGaragePath,
   };
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2), 'utf-8');
   return next;
@@ -953,10 +993,494 @@ async function backupExistingFolderContents(folderPath, profileName, providedZip
   return { backupName: baseName, backupPath: destDir, kind: 'folder' };
 }
 
+const SAVE_GARAGE_RELEASES_URL = 'https://github.com/NotHGM/save-garage/releases';
+
+const SENSITIVE_FILE_RE = /(token|cookie|secret|password|credential|oauth|auth|session|jwt|refresh)/i;
+
+function getPackagesRootDir() {
+  const localAppData = process.env.LOCALAPPDATA || '';
+  if (!localAppData) return null;
+  const pkgRoot = path.join(localAppData, 'Packages');
+  return fs.existsSync(pkgRoot) ? pkgRoot : null;
+}
+
+function findInstalledSaveGarage(cfgPath) {
+  const candidates = [];
+  if (cfgPath && typeof cfgPath === 'string') {
+    candidates.push(cfgPath);
+  }
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const programFiles = process.env.ProgramFiles || '';
+  const home = os.homedir();
+  const baseDirs = [
+    localAppData && path.join(localAppData, 'Programs', 'SaveGarage'),
+    localAppData && path.join(localAppData, 'Programs', 'save-garage'),
+    localAppData && path.join(localAppData, 'SaveGarage'),
+    programFiles && path.join(programFiles, 'SaveGarage'),
+    path.join(home, 'Downloads'),
+    path.join(home, 'Desktop'),
+  ].filter(Boolean);
+
+  for (const dir of baseDirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const exeName of ['SaveGarage.exe', 'save-garage.exe', 'Save Garage.exe']) {
+      candidates.push(path.join(dir, exeName));
+    }
+  }
+
+  for (const candidate of candidates) {
+    try {
+      if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // Ignore unreadable paths
+    }
+  }
+  return null;
+}
+
+function isLikelyXuidDir(name) {
+  // Xbox WGS folders typically use 16-hex-char uppercase/lowercase IDs or 15-20 digit numeric XUIDs
+  return /^(?:[0-9A-Fa-f]{16}|\d{15,20})$/.test(String(name || '').trim());
+}
+
+function extractPublicIdentityFromJson(obj, fallbackMap) {
+  if (!obj || typeof obj !== 'object') return;
+  const queue = [obj];
+  let visited = 0;
+  while (queue.length > 0 && visited < 200) {
+    visited += 1;
+    const node = queue.shift();
+    if (!node || typeof node !== 'object') continue;
+    if (Array.isArray(node)) {
+      for (const item of node) queue.push(item);
+      continue;
+    }
+    const rawXuid =
+      typeof node.xuid === 'string' || typeof node.xuid === 'number'
+        ? String(node.xuid).trim()
+        : typeof node.Xuid === 'string' || typeof node.Xuid === 'number'
+          ? String(node.Xuid).trim()
+          : typeof node.xboxUserId === 'string'
+            ? node.xboxUserId.trim()
+            : '';
+    const rawGamertag =
+      typeof node.gamertag === 'string'
+        ? node.gamertag.trim()
+        : typeof node.Gamertag === 'string'
+          ? node.Gamertag.trim()
+          : typeof node.modernGamertag === 'string'
+            ? node.modernGamertag.trim()
+            : '';
+    if (rawGamertag && rawXuid && /^\d{10,20}$/.test(rawXuid)) {
+      fallbackMap.set(rawXuid, rawGamertag);
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (SENSITIVE_FILE_RE.test(k)) continue;
+      if (v && typeof v === 'object') {
+        queue.push(v);
+      }
+    }
+  }
+}
+
+function discoverXboxAccounts() {
+  const cfg = loadConfig();
+  const pkgRoot = getPackagesRootDir();
+  const accountMap = new Map();
+  const gamertagByXuid = new Map();
+  let xboxAppDetected = false;
+
+  if (pkgRoot) {
+    let packages = [];
+    try {
+      packages = fs.readdirSync(pkgRoot, { withFileTypes: true }).filter((d) => d.isDirectory());
+    } catch {
+      packages = [];
+    }
+
+    for (const pkg of packages) {
+      const pkgName = pkg.name;
+      const pkgLower = pkgName.toLowerCase();
+      if (
+        pkgLower.startsWith('microsoft.gamingapp_') ||
+        pkgLower.startsWith('microsoft.xbox') ||
+        pkgLower.includes('xboxidentityprovider')
+      ) {
+        xboxAppDetected = true;
+        // Read only small, non-sensitive public display metadata files (never tokens/cookies/auth)
+        const localState = path.join(pkgRoot, pkgName, 'LocalState');
+        if (fs.existsSync(localState)) {
+          let stateEntries = [];
+          try {
+            stateEntries = fs.readdirSync(localState, { withFileTypes: true }).slice(0, 60);
+          } catch {
+            stateEntries = [];
+          }
+          for (const entry of stateEntries) {
+            if (!entry.isFile()) continue;
+            if (!entry.name.toLowerCase().endsWith('.json')) continue;
+            if (SENSITIVE_FILE_RE.test(entry.name)) continue;
+            const fullPath = path.join(localState, entry.name);
+            try {
+              const stat = fs.statSync(fullPath);
+              if (stat.size <= 0 || stat.size > 512 * 1024) continue;
+              const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf-8'));
+              extractPublicIdentityFromJson(parsed, gamertagByXuid);
+            } catch {
+              // Ignore non-JSON or unreadable cache files
+            }
+          }
+        }
+      }
+
+      // Inspect SystemAppData\wgs\ folders (read-only) to discover synced Xbox user containers
+      const wgsDir = path.join(pkgRoot, pkgName, 'SystemAppData', 'wgs');
+      if (!fs.existsSync(wgsDir)) continue;
+      let wgsEntries = [];
+      try {
+        wgsEntries = fs.readdirSync(wgsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
+      } catch {
+        continue;
+      }
+
+      for (const entry of wgsEntries) {
+        if (!isLikelyXuidDir(entry.name)) continue;
+        // Normalize WGS folder names like 000901F..._000000000000000000000000... by keeping the user folder id
+        const userId = entry.name.trim();
+        const fullWgsPath = path.join(wgsDir, userId);
+        const existing = accountMap.get(userId);
+        if (existing) {
+          existing.wgsPaths.push(fullWgsPath);
+          existing.packages.add(pkgName);
+        } else {
+          accountMap.set(userId, {
+            id: userId,
+            xuid: userId,
+            gamertag: gamertagByXuid.get(userId) || null,
+            source: 'Windows WGS Cache',
+            wgsPaths: [fullWgsPath],
+            packages: new Set([pkgName]),
+          });
+        }
+      }
+    }
+  }
+
+  // Merge any public display gamertags discovered after WGS iteration
+  for (const [xuid, gt] of gamertagByXuid.entries()) {
+    const existing = accountMap.get(xuid);
+    if (existing && !existing.gamertag) {
+      existing.gamertag = gt;
+    } else if (!existing) {
+      accountMap.set(xuid, {
+        id: xuid,
+        xuid,
+        gamertag: gt,
+        source: 'Xbox App Identity',
+        wgsPaths: [],
+        packages: new Set(),
+      });
+    }
+  }
+
+  const accounts = Array.from(accountMap.values())
+    .map((acc) => {
+      const shortId = acc.xuid.length > 6 ? `…${acc.xuid.slice(-6)}` : acc.xuid;
+      return {
+        id: acc.id,
+        gamertag: acc.gamertag || `Xbox Account (${shortId})`,
+        xuid: acc.xuid,
+        source: acc.source,
+        wgsPaths: acc.wgsPaths,
+        packageCount: acc.packages.size,
+      };
+    })
+    .sort((a, b) => a.gamertag.localeCompare(b.gamertag));
+
+  const saveGaragePath = findInstalledSaveGarage(cfg.saveGaragePath);
+
+  return {
+    accounts,
+    xboxAppDetected,
+    selectedAccountId:
+      cfg.selectedXboxAccountId && accounts.some((a) => a.id === cfg.selectedXboxAccountId)
+        ? cfg.selectedXboxAccountId
+        : accounts[0]?.id || null,
+    selectedGameId: cfg.selectedGameId || DEFAULT_GAME_ID,
+    saveGarageDetected: Boolean(saveGaragePath),
+    saveGaragePath,
+  };
+}
+
+function collectFilesReadOnly(rootDir, maxTotalBytes = 200 * 1024 * 1024) {
+  const files = [];
+  let totalBytes = 0;
+
+  const walk = (dir, relBase) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(fullPath, relPath);
+      } else if (entry.isFile()) {
+        try {
+          const stat = fs.statSync(fullPath);
+          if (stat.size < 0 || totalBytes + stat.size > maxTotalBytes) continue;
+          const data = new Uint8Array(fs.readFileSync(fullPath));
+          totalBytes += data.byteLength;
+          files.push({
+            relativePath: relPath.replace(/\\/g, '/'),
+            name: entry.name,
+            size: data.byteLength,
+            modifiedMs: stat.mtimeMs,
+            data,
+          });
+        } catch {
+          // Skip unreadable files
+        }
+      }
+    }
+  };
+
+  walk(rootDir, '');
+  return { files, totalBytes };
+}
+
+function findMatchingWgsContainer(accountId, game) {
+  const discovery = discoverXboxAccounts();
+  const account =
+    discovery.accounts.find((a) => a.id === accountId) || discovery.accounts[0] || null;
+  if (!account || account.wgsPaths.length === 0) {
+    return null;
+  }
+
+  const hints = Array.isArray(game?.packageHints) ? game.packageHints.map((h) => h.toLowerCase()) : [];
+  const candidates = [];
+
+  for (const wgsPath of account.wgsPaths) {
+    const normalizedLower = wgsPath.toLowerCase();
+    const isHintMatch = hints.some((hint) => normalizedLower.includes(hint));
+    let newestMs = 0;
+    let fileCount = 0;
+
+    const scanStats = (dir, depth) => {
+      if (depth > 4) return;
+      let entries = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          scanStats(full, depth + 1);
+        } else if (entry.isFile()) {
+          try {
+            const st = fs.statSync(full);
+            if (st.mtimeMs > newestMs) newestMs = st.mtimeMs;
+            fileCount += 1;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+
+    scanStats(wgsPath, 0);
+    if (fileCount > 0) {
+      candidates.push({ path: wgsPath, isHintMatch, newestMs, fileCount });
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    if (a.isHintMatch !== b.isHintMatch) return a.isHintMatch ? -1 : 1;
+    return b.newestMs - a.newestMs;
+  });
+  return { account, match: candidates[0] };
+}
+
+async function backupRawSaveSource(sourcePath, gameId, isFile) {
+  ensureDataDirs();
+  const safeGame = sanitizeFileName(gameId || 'gta6', 'gta6');
+  const baseName = `xbox_raw_${safeGame}_${formatBackupTimestamp()}`;
+
+  if (isFile) {
+    const ext = path.extname(sourcePath) || '.sav';
+    const fileName = `${baseName}${ext}`;
+    const destFile = path.join(BACKUPS_DIR, fileName);
+    fs.copyFileSync(sourcePath, destFile);
+    saveConfig({ last_backup: new Date().toISOString() });
+    log(`Raw Xbox save backup saved: ${destFile}`);
+    return { backupName: fileName, backupPath: destFile, kind: 'file' };
+  }
+
+  if (process.platform === 'win32') {
+    const fileName = `${baseName}.zip`;
+    const destZip = path.join(BACKUPS_DIR, fileName);
+    let topEntries = [];
+    try {
+      topEntries = fs.readdirSync(sourcePath);
+    } catch {
+      topEntries = [];
+    }
+    if (topEntries.length > 0) {
+      const escapedPaths = topEntries
+        .map((name) => `'${path.join(sourcePath, name).replace(/'/g, "''")}'`)
+        .join(',');
+      const escapedDest = destZip.replace(/'/g, "''");
+      const zippedOk = await new Promise((resolve) => {
+        const ps = spawn(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `Compress-Archive -LiteralPath ${escapedPaths} -DestinationPath '${escapedDest}' -Force`,
+          ],
+          { windowsHide: true }
+        );
+        ps.on('close', (code) => resolve(code === 0 && fs.existsSync(destZip)));
+        ps.on('error', () => resolve(false));
+      });
+      if (zippedOk) {
+        saveConfig({ last_backup: new Date().toISOString() });
+        log(`Raw Xbox save backup archive saved: ${destZip}`);
+        return { backupName: fileName, backupPath: destZip, kind: 'zip' };
+      }
+    }
+  }
+
+  const destDir = path.join(BACKUPS_DIR, baseName);
+  copyDirectoryRecursive(sourcePath, destDir);
+  saveConfig({ last_backup: new Date().toISOString() });
+  log(`Raw Xbox save backup folder saved: ${destDir}`);
+  return { backupName: baseName, backupPath: destDir, kind: 'folder' };
+}
+
+async function performXboxCloudSavePull({ accountId, gameId, manualSourcePath }, sendPipelineStatus) {
+  const game = getGameById(gameId || DEFAULT_GAME_ID);
+  if (!game || !game.enabled || !game.supportsXboxCloud) {
+    throw new Error(`Xbox Cloud Import is not yet enabled for "${gameId || 'unknown'}".`);
+  }
+
+  const cfg = loadConfig();
+  const effectiveAccountId = accountId || cfg.selectedXboxAccountId || null;
+
+  sendPipelineStatus?.({
+    step: 1,
+    totalSteps: 4,
+    phase: 'pulling',
+    message: `Locating synced ${game.title} save...`,
+  });
+
+  let sourcePath = null;
+  let sourceKind = 'wgs-container';
+  let bridgeUsed = 'Windows WGS Cache (read-only)';
+
+  if (manualSourcePath && typeof manualSourcePath === 'string' && manualSourcePath.trim()) {
+    const resolved = path.resolve(manualSourcePath.trim());
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`Selected save path does not exist: ${resolved}`);
+    }
+    const stat = fs.statSync(resolved);
+    sourcePath = resolved;
+    sourceKind = stat.isDirectory() ? 'manual-folder' : 'manual-file';
+    bridgeUsed = 'Manual Selection / Save Garage Export';
+  } else {
+    const found = findMatchingWgsContainer(effectiveAccountId, game);
+    if (!found) {
+      const msg = `No locally synced Xbox cloud save container was found for ${game.title}. Make sure you closed the game on Xbox, let the Xbox app sync your manual save, or use "Select Save Manually" / "Open Save Garage".`;
+      log(`Xbox pull (${game.id}, account=${effectiveAccountId || 'none'}): ${msg}`);
+      throw new Error(msg);
+    }
+    sourcePath = found.match.path;
+    sourceKind = 'wgs-container';
+    bridgeUsed = `Windows WGS Cache (${found.account.gamertag})`;
+  }
+
+  const isFile = fs.statSync(sourcePath).isFile();
+
+  sendPipelineStatus?.({
+    step: 2,
+    totalSteps: 4,
+    phase: 'backing-up-raw',
+    message: 'Creating timestamped backup of raw Xbox save...',
+  });
+
+  const rawBackup = await backupRawSaveSource(sourcePath, game.id, isFile);
+
+  let files = [];
+  let totalBytes = 0;
+  let archiveData = null;
+  let archiveName = null;
+
+  if (isFile) {
+    const bytes = new Uint8Array(fs.readFileSync(sourcePath));
+    totalBytes = bytes.byteLength;
+    const leaf = path.basename(sourcePath);
+    if (leaf.toLowerCase().endsWith('.zip')) {
+      archiveData = bytes;
+      archiveName = leaf;
+    } else {
+      files = [
+        {
+          relativePath: leaf,
+          name: leaf,
+          size: bytes.byteLength,
+          modifiedMs: fs.statSync(sourcePath).mtimeMs,
+          data: bytes,
+        },
+      ];
+    }
+  } else {
+    const collected = collectFilesReadOnly(sourcePath);
+    files = collected.files;
+    totalBytes = collected.totalBytes;
+  }
+
+  const timestamp = new Date().toISOString();
+  log(
+    `Xbox cloud save pulled (read-only) | game=${game.id} (${game.title}) | account=${effectiveAccountId || 'manual'} | bridge=${bridgeUsed} | source=${sourcePath} | files=${files.length || (archiveData ? 1 : 0)} bytes=${totalBytes} | rawBackup=${rawBackup.backupPath}`
+  );
+
+  return {
+    ok: true,
+    gameId: game.id,
+    gameTitle: game.title,
+    accountId: effectiveAccountId,
+    sourcePath,
+    sourceKind,
+    bridgeUsed,
+    files,
+    archiveData,
+    archiveName,
+    totalBytes,
+    backupName: rawBackup.backupName,
+    backupPath: rawBackup.backupPath,
+    backupKind: rawBackup.kind,
+    timestamp,
+  };
+}
+
 function registerIpcHandlers(mainWindow) {
   const sendStatus = (payload) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('sb:update-status', payload);
+    }
+  };
+  const sendPipelineStatus = (payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('sb:xbox-pipeline-status', payload);
     }
   };
 
@@ -1254,6 +1778,267 @@ function registerIpcHandlers(mainWindow) {
     }
     const errMsg = await shell.openPath(check.resolved);
     return { ok: !errMsg, error: errMsg || null };
+  });
+
+  // === Extensible Game Registry & Xbox Cloud Import Handlers (Strictly Read-Only Pull) ===
+  ipcMain.handle('sb:get-supported-games', () => getSupportedGames());
+
+  ipcMain.handle('sb:get-xbox-accounts', () => {
+    const result = discoverXboxAccounts();
+    log(
+      `Xbox account scan: detected=${result.accounts.length}, xboxAppDetected=${result.xboxAppDetected}, saveGarageDetected=${result.saveGarageDetected}`
+    );
+    return result;
+  });
+
+  ipcMain.handle('sb:select-xbox-account', (_event, payload) => {
+    const accountId =
+      typeof payload?.accountId === 'string' && payload.accountId.trim()
+        ? payload.accountId.trim()
+        : null;
+    const patch = { selectedXboxAccountId: accountId };
+    if (typeof payload?.gameId === 'string' && payload.gameId.trim()) {
+      const game = getGameById(payload.gameId);
+      if (game && game.enabled) {
+        patch.selectedGameId = game.id;
+      }
+    }
+    const saved = saveConfig(patch);
+    log(
+      `Selected Xbox account=${saved.selectedXboxAccountId || 'none'} | game=${saved.selectedGameId}`
+    );
+    return {
+      selectedAccountId: saved.selectedXboxAccountId,
+      selectedGameId: saved.selectedGameId,
+    };
+  });
+
+  ipcMain.handle('sb:browse-xbox-save-source', async (_event, payload) => {
+    const mode = payload?.mode === 'file' ? 'file' : 'folder';
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title:
+        mode === 'file'
+          ? 'Select Synced Xbox Save or Save Garage Archive'
+          : 'Select Synced Xbox Save Container Folder',
+      properties: mode === 'file' ? ['openFile'] : ['openDirectory'],
+      ...(mode === 'file'
+        ? { filters: [{ name: 'Save Archives & Files', extensions: ['zip', 'sav', 'bin', '*'] }] }
+        : {}),
+    });
+    if (result.canceled || !result.filePaths?.[0]) {
+      return { cancelled: true, sourcePath: null, kind: null };
+    }
+    const selected = result.filePaths[0];
+    const stat = fs.statSync(selected);
+    return {
+      cancelled: false,
+      sourcePath: selected,
+      kind: stat.isDirectory() ? 'folder' : 'file',
+    };
+  });
+
+  ipcMain.handle('sb:locate-or-open-save-garage', async (_event, payload) => {
+    const action = payload?.action === 'browse' ? 'browse' : 'open';
+    const cfg = loadConfig();
+
+    if (action === 'browse') {
+      const picked = await dialog.showOpenDialog(mainWindow, {
+        title: 'Locate Save Garage Executable (NotHGM/save-garage)',
+        properties: ['openFile'],
+        filters: [{ name: 'Executable', extensions: ['exe'] }],
+      });
+      if (picked.canceled || !picked.filePaths?.[0]) {
+        return { ok: false, cancelled: true, path: cfg.saveGaragePath || null, opened: false };
+      }
+      const chosenExe = picked.filePaths[0];
+      saveConfig({ saveGaragePath: chosenExe });
+      log(`Configured Save Garage path: ${chosenExe}`);
+      const errMsg = await shell.openPath(chosenExe);
+      return { ok: !errMsg, cancelled: false, path: chosenExe, opened: !errMsg, error: errMsg || null };
+    }
+
+    const foundExe = findInstalledSaveGarage(cfg.saveGaragePath);
+    if (foundExe) {
+      log(`Opening Save Garage companion: ${foundExe}`);
+      const errMsg = await shell.openPath(foundExe);
+      return { ok: !errMsg, cancelled: false, path: foundExe, opened: !errMsg, error: errMsg || null };
+    }
+
+    await shell.openExternal(SAVE_GARAGE_RELEASES_URL);
+    return {
+      ok: true,
+      cancelled: false,
+      path: null,
+      opened: false,
+      openedReleasesPage: true,
+      releasesUrl: SAVE_GARAGE_RELEASES_URL,
+    };
+  });
+
+  ipcMain.handle('sb:pull-xbox-cloud-save', async (_event, payload) => {
+    return performXboxCloudSavePull(
+      {
+        accountId: payload?.accountId || null,
+        gameId: payload?.gameId || DEFAULT_GAME_ID,
+        manualSourcePath: payload?.manualSourcePath || null,
+      },
+      sendPipelineStatus
+    );
+  });
+
+  ipcMain.handle('sb:run-xbox-to-port-pipeline', async (_event, payload) => {
+    const game = getGameById(payload?.gameId || DEFAULT_GAME_ID);
+    if (!game || !game.enabled || !game.supportsXboxCloud) {
+      throw new Error(`Xbox-to-Port pipeline is not enabled for "${payload?.gameId || 'unknown'}".`);
+    }
+
+    const cfg = loadConfig();
+    const accountId = payload?.accountId || cfg.selectedXboxAccountId || null;
+    const portProfileId = payload?.portProfileId || cfg.activePortProfileId || null;
+    if (!portProfileId) {
+      throw new Error('No active PC Port Destination profile selected.');
+    }
+
+    const profile = cfg.portProfiles.find((p) => p.id === portProfileId);
+    if (!profile) {
+      throw new Error('Selected PC Port Destination profile was not found in config.json.');
+    }
+
+    const dirCheck = validateDirectoryPath(profile.folderPath);
+    if (!dirCheck.ok) {
+      throw new Error(`Destination port folder is unavailable: ${dirCheck.error}`);
+    }
+    const targetRoot = dirCheck.resolved;
+
+    // 1. Pull raw save + create raw backup if not already pulled by the renderer step
+    let rawBackupPath = payload?.rawBackupPath || null;
+    let rawBackupName = payload?.rawBackupName || null;
+    let sourcePathUsed = payload?.sourcePathUsed || null;
+    let entriesToWrite = Array.isArray(payload?.convertedEntries) ? payload.convertedEntries : null;
+
+    if (!entriesToWrite || entriesToWrite.length === 0) {
+      const pulled = await performXboxCloudSavePull(
+        {
+          accountId,
+          gameId: game.id,
+          manualSourcePath: payload?.manualSourcePath || null,
+        },
+        sendPipelineStatus
+      );
+      rawBackupPath = pulled.backupPath;
+      rawBackupName = pulled.backupName;
+      sourcePathUsed = pulled.sourcePath;
+      entriesToWrite = pulled.files.map((f) => ({
+        relativePath: f.relativePath,
+        kind: 'file',
+        data: f.data,
+      }));
+      if (entriesToWrite.length === 0) {
+        throw new Error('Pulled save source contained no writable files.');
+      }
+    }
+
+    // 2. Detect reference save inside destination profile folder
+    const inspection = inspectPortFolder(targetRoot);
+    const referenceUsed =
+      (typeof payload?.referenceUsed === 'string' && payload.referenceUsed.trim()) ||
+      inspection.recommendedReference?.name ||
+      'none';
+
+    // Validate all destination paths before touching disk
+    const validatedEntries = entriesToWrite.map((entry) => {
+      const fullPath = sanitizeRelativeTargetPath(targetRoot, entry?.relativePath);
+      return {
+        relativePath: String(entry.relativePath),
+        fullPath,
+        kind: entry.kind === 'empty-dir' ? 'empty-dir' : 'file',
+        data: entry.data,
+      };
+    });
+
+    sendPipelineStatus({
+      step: 4,
+      totalSteps: 4,
+      phase: 'placing',
+      message: `Backing up destination and placing save into "${profile.name}"...`,
+    });
+
+    // 3. Always create a pre-overwrite timestamped backup of the destination port folder
+    const destBackup = await backupExistingFolderContents(
+      targetRoot,
+      profile.name,
+      payload?.backupZipBytes || null
+    );
+
+    // 4. Write converted files atomically (.tmp -> verify non-zero size -> rename)
+    let fileCount = 0;
+    let totalBytes = 0;
+    for (const entry of validatedEntries) {
+      if (entry.kind === 'empty-dir') {
+        fs.mkdirSync(entry.fullPath, { recursive: true });
+        continue;
+      }
+      const parentDir = path.dirname(entry.fullPath);
+      fs.mkdirSync(parentDir, { recursive: true });
+      const buf = entry.data ? Buffer.from(entry.data) : Buffer.alloc(0);
+      const tmpPath = `${entry.fullPath}.sb_tmp_${process.pid}_${Date.now()}_${fileCount}`;
+      try {
+        fs.writeFileSync(tmpPath, buf);
+        const tmpStat = fs.statSync(tmpPath);
+        if (buf.byteLength > 0 && (tmpStat.size <= 0 || tmpStat.size !== buf.byteLength)) {
+          throw new Error(`Atomic write verification failed for ${entry.relativePath}`);
+        }
+        fs.renameSync(tmpPath, entry.fullPath);
+      } catch (err) {
+        try {
+          fs.rmSync(tmpPath, { force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+        throw err;
+      }
+      fileCount += 1;
+      totalBytes += buf.byteLength;
+    }
+
+    const timestamp = new Date().toISOString();
+    const nextProfiles = cfg.portProfiles.map((p) =>
+      p.id === portProfileId ? { ...p, lastUsedAt: timestamp } : p
+    );
+    const saved = saveConfig({
+      portProfiles: nextProfiles,
+      activePortProfileId: portProfileId,
+      selectedXboxAccountId: accountId,
+      selectedGameId: game.id,
+    });
+
+    log(
+      `Xbox-to-Port pipeline complete | game=${game.id} | account=${accountId || 'manual'} | source=${sourcePathUsed || 'unknown'} | dest="${profile.name}" (${targetRoot}) | ref=${referenceUsed} | files=${fileCount} bytes=${totalBytes} | rawBackup=${rawBackupPath || 'none'} | destBackup=${destBackup?.backupPath || 'none (empty folder)'}`
+    );
+
+    sendPipelineStatus({
+      step: 4,
+      totalSteps: 4,
+      phase: 'done',
+      message: `Placed ${fileCount} file(s) into "${profile.name}".`,
+    });
+
+    return {
+      success: true,
+      backupPath: destBackup?.backupPath || rawBackupPath || null,
+      backupName: destBackup?.backupName || null,
+      backupKind: destBackup?.kind || null,
+      rawBackupPath,
+      rawBackupName,
+      destinationPath: targetRoot,
+      profileName: profile.name,
+      profiles: saved.portProfiles,
+      referenceUsed,
+      fileCount,
+      totalBytes,
+      sourcePath: sourcePathUsed,
+      timestamp,
+    };
   });
 
   ipcMain.handle('sb:check-for-updates', async () => {
